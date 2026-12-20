@@ -33,11 +33,17 @@ Además de los requisitos de la demostración, necesitás `/usr/bin/secret-tool`
 dotnet run -c Release --project src/MultiMail -p:NuGetLockFilePath=obj/dev.lock.json
 ```
 
-En **Agregar cuenta**, elegí Yahoo Mail u otro servidor IMAP. Confirmá el servidor y el puerto con tu proveedor (habitualmente 993) antes de ingresar una contraseña de aplicación. La aplicación verifica el certificado TLS y el acceso a Recibidos antes de guardar la clave en el llavero. El perfil local (`$XDG_DATA_HOME/MultiMail`, normalmente `~/.local/share/MultiMail`) registra el identificador, usuario, servidor, puerto y estado de cada cuenta. Los mensajes se mantienen en memoria mientras la aplicación está abierta.
+En **Agregar cuenta**, elegí Yahoo Mail u otro servidor IMAP. Confirmá el servidor y el puerto con tu proveedor (habitualmente 993) antes de ingresar una contraseña de aplicación. La aplicación verifica el certificado TLS y el acceso a Recibidos antes de guardar la clave en el llavero. El perfil local (`$XDG_DATA_HOME/MultiMail`, normalmente `~/.local/share/MultiMail`) registra el identificador, usuario, servidor, puerto y estado de cada cuenta.
+
+**Privacidad local:** `mail.sqlite` guarda sin cifrar las cabeceras consultadas y el texto de los mensajes abiertos que se pueda conservar. Solo el usuario del perfil tiene permisos de acceso. Al iniciar se recuperan hasta 50 cabeceras de Recibidos por cuenta. El presupuesto lógico de 128 MiB excluye índices, páginas y archivos temporales de SQLite. Al agotarse, se descartan primero los textos menos usados y después las cabeceras más antiguas.
+
+Seleccioná una cuenta para abrir el menú de carpetas sobre la lista. Las flechas recorren páginas de hasta 50 correos. La búsqueda por asunto o remitente abarca las cabeceras guardadas de la carpeta actual, incluidas las páginas que ya consultaste. En la bandeja unificada busca en Recibidos de todas las cuentas. Los cambios del servidor en páginas antiguas pueden tardar en reflejarse hasta que vuelvas a consultarlas. El orden se aplica dentro de cada página.
 
 Las consultas se escalonan cada cuatro minutos mientras la ventana esté abierta, incluso minimizada. Al reiniciar, la primera revisión de algunas cuentas puede tardar hasta un ciclo. **Actualizar** o **F5** consulta la cuenta seleccionada o, en la bandeja unificada, todas las cuentas activas. Desde **Cuentas** podés reintentar una consulta en pausa, **Cambiar clave** o **Desvincular** la cuenta. Desvincular elimina la configuración y la clave locales sin borrar mensajes del servidor ni revocar la contraseña en el proveedor.
 
-El lector admite partes de texto plano de hasta 1 MiB y muestra hasta 100 000 caracteres. La validación automatizada usa un servidor local con datos ficticios. Quedan pendientes la verificación con proveedores externos, OAuth para Gmail y Outlook, otras carpetas, HTML, adjuntos, búsqueda histórica, envío y Windows.
+El lector prefiere texto plano y convierte HTML a texto sin cargar recursos externos. Admite partes de hasta 1 MiB y muestra hasta 100 000 caracteres. Para un mensaje en caché, pulsá **Consultar adjuntos en el servidor**. Se muestran hasta 100 adjuntos y se guardan individualmente en la carpeta que elijas, sin sobrescribir archivos ni abrirlos. El límite por archivo es de 8 MiB decodificados y 12 MiB de transferencia codificada. Las descargas quedan fuera del perfil y se conservan al desvincular la cuenta.
+
+La validación automatizada usa un servidor local con datos ficticios. Quedan pendientes la verificación con proveedores externos, OAuth para Gmail y Outlook, envío y Windows.
 
 ## Compilación nativa para Linux x64
 

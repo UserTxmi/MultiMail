@@ -3,17 +3,23 @@ using MailKit.Net.Imap;
 using MailKit.Security;
 using MimeKit;
 using MultiMail.Core.Scheduling;
+using MultiMail.Core.Imap;
+using MultiMail.Folders;
+using MultiMail.MessageContent;
 
 namespace MultiMail;
 
 internal sealed record Letter(Account Account, uint Validity, uint Uid, DateTimeOffset Date,
     string Sender, string Subject, bool Unread, string Folder = "INBOX");
 
+internal sealed record MailPage(uint Validity, int Total, Letter[] Letters);
+internal sealed record MessageView(string Text, AttachmentInfo[] Attachments, bool Cacheable);
+
 internal sealed class ImapReader
 {
     private const int TextLimit = 1024 * 1024;
-    private const MessageSummaryItems Summary = MessageSummaryItems.UniqueId | MessageSummaryItems.Flags |
-        MessageSummaryItems.Envelope | MessageSummaryItems.InternalDate;
+    internal const int AttachmentLimit = 8 * 1024 * 1024;
+    private const int EncodedLimit = 12 * 1024 * 1024;
 
     // Manual reads and link validation share the scheduled checks' network budget.
     private readonly SemaphoreSlim global = new(InboxScheduler.MaxActive);
@@ -82,55 +88,89 @@ internal sealed class ImapReader
         }, cancellation);
     }
 
-    private static string Line(string? text, string fallback)
+    public Task<IReadOnlyList<RemoteFolder>> FoldersAsync(Account account, string password, CancellationToken ct) =>
+        SessionAsync(account, password, FolderReader.ListAsync, ct);
+
+    public Task<MailPage> PageAsync(Account account, string password, string name, int skip, CancellationToken ct) =>
+        AccessAsync(account, password, name, async (folder, token) =>
+        {
+            var page = await FolderReader.PageAsync(folder, skip, 50, token);
+            if (page.Headers.Count != Math.Clamp(page.Total - skip, 0, 50)) throw new InvalidDataException();
+            return new MailPage(page.Validity, page.Total, page.Headers.Select(h =>
+                new Letter(account, page.Validity, h.Uid, h.Date, h.Sender, h.Subject, h.Unread, name)).ToArray());
+        }, ct);
+
+    public async Task<Letter[]> RecentAsync(Account account, string password, CancellationToken ct) =>
+        (await PageAsync(account, password, "INBOX", 0, ct)).Letters;
+
+    private static async Task<IMessageSummary> StructureAsync(IMailFolder folder, UniqueId uid, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(text)) return fallback;
-        return new string(text.Take(320).Select(c => char.IsControl(c) ? ' ' : c).ToArray());
+        if (folder.UidValidity != uid.Validity) throw new InvalidDataException();
+        var parts = await folder.FetchAsync(new[] { uid },
+            new FetchRequest(MessageSummaryItems.UniqueId | MessageSummaryItems.BodyStructure), ct);
+        var match = parts.FirstOrDefault(p => p.UniqueId.Id == uid.Id);
+        if (match == null || folder.UidValidity != uid.Validity) throw new InvalidDataException();
+        return match;
     }
 
-    public Task<Letter[]> RecentAsync(Account account, string password, CancellationToken ct) =>
-        AccessAsync(account, password, "INBOX", async (folder, token) =>
-        {
-            var count = folder.Count;
-            if (count == 0) return Array.Empty<Letter>();
-            var validity = folder.UidValidity;
-            var request = new FetchRequest(Summary);
-            var rows = await folder.FetchAsync(Math.Max(0, count - 50), count - 1, request, token);
-            if (folder.UidValidity != validity) throw new InvalidDataException();
-            return rows.Where(r => r.UniqueId.IsValid && r.Envelope != null)
-                .DistinctBy(r => r.UniqueId.Id).TakeLast(50)
-                .Select(r => new Letter(account, validity, r.UniqueId.Id,
-                    r.InternalDate ?? r.Envelope!.Date ?? DateTimeOffset.UnixEpoch,
-                    Line(r.Envelope!.From?.ToString(), "Sin remitente"), Line(r.Envelope.Subject, "Sin asunto"),
-                    (r.Flags & MessageFlags.Seen) == 0)).ToArray();
-        }, ct);
+    public async Task<string> ReadAsync(Letter letter, string password, CancellationToken ct) =>
+        (await ViewAsync(letter, password, ct)).Text;
 
-    public Task<string> ReadAsync(Letter letter, string password, CancellationToken ct) =>
+    public Task<MessageView> ViewAsync(Letter letter, string password, CancellationToken ct) =>
         AccessAsync(letter.Account, password, letter.Folder, async (folder, token) =>
         {
-            if (folder.UidValidity != letter.Validity) throw new InvalidDataException();
             var uid = new UniqueId(letter.Validity, letter.Uid);
-            var parts = await folder.FetchAsync(new[] { uid },
-                new FetchRequest(MessageSummaryItems.UniqueId | MessageSummaryItems.BodyStructure), token);
-            var match = parts.FirstOrDefault(p => p.UniqueId.Id == letter.Uid);
-            if (match == null || folder.UidValidity != letter.Validity) throw new InvalidDataException();
-            var part = match.TextBody;
-            if (part is null || part.IsAttachment) return "Este correo no incluye una versión en texto plano.";
-            if (part.Octets > TextLimit) return "El texto supera el límite de lectura de 1 MiB.";
-            using var entity = await folder.GetBodyPartAsync(uid, part, token, new Limit());
+            var match = await StructureAsync(folder, uid, token);
+            var files = AttachmentCatalog.FromSummary(match).Take(100).ToArray();
+            var candidates = new[] { match.TextBody, match.HtmlBody }.OfType<BodyPartText>()
+                .Where(p => !p.IsAttachment && p.FileName == null).ToArray();
+            var part = candidates.FirstOrDefault(p => p.Octets <= TextLimit);
+            if (part == null) return new MessageView(candidates.Length == 0 ? "Sin texto disponible." :
+                "El texto supera el límite de lectura de 1 MiB.", files, false);
+            using var entity = await folder.GetBodyPartAsync(uid, part, token, new Limit(TextLimit));
             if (folder.UidValidity != letter.Validity) throw new InvalidDataException();
-            if (entity is not TextPart { IsPlain: true } text || entity.IsAttachment)
-                return "No se encontró una parte de texto plano.";
-            var content = text.Text;
-            return content.Length > 100_000 ? content[..100_000] + "\n[…] Vista parcial" : content;
+            var body = entity is TextPart text ? SafeContent.ReadText(text) : "";
+            return new MessageView(body.Length == 0 ? "Sin texto disponible." : body, files, body.Length > 0);
         }, ct);
 
-    private sealed class Limit : ITransferProgress
+    public async Task SaveAsync(Letter letter, string password, AttachmentInfo file, string directory, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
+        var target = Path.Combine(directory, SafeContent.SafeFileName(file.FileName));
+        if (File.Exists(target)) throw new IOException();
+        var temp = Path.Combine(directory, $".bundle-{Guid.NewGuid():N}.tmp");
+        var created = false;
+        try
+        {
+            await using (var output = new FileStream(temp, new FileStreamOptions { Mode = FileMode.CreateNew,
+                Access = FileAccess.Write, Share = FileShare.None, UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite }))
+            {
+                created = true;
+                await AccessAsync(letter.Account, password, letter.Folder, async (folder, token) =>
+                {
+                    var uid = new UniqueId(letter.Validity, letter.Uid);
+                    var summary = await StructureAsync(folder, uid, token);
+                    if (file.EncodedOctets > EncodedLimit || !AttachmentCatalog.FromSummary(summary).Contains(file))
+                        throw new InvalidDataException();
+                    var part = summary.BodyParts.Single(p => p.PartSpecifier == file.PartSpecifier);
+                    using var entity = await folder.GetBodyPartAsync(uid, part, token, new Limit(EncodedLimit));
+                    if (folder.UidValidity != letter.Validity || entity is not MimePart mime) throw new InvalidDataException();
+                    return await SafeContent.CopyAttachmentAsync(mime, output, AttachmentLimit, token);
+                }, ct);
+            }
+            ct.ThrowIfCancellationRequested();
+            File.Move(temp, target, overwrite: false);
+            created = false;
+        }
+        finally { if (created) File.Delete(temp); }
+    }
+
+    private sealed class Limit(int max) : ITransferProgress
     {
         public void Report(long bytesTransferred, long totalSize) => Report(Math.Max(bytesTransferred, totalSize));
         public void Report(long bytesTransferred)
         {
-            if (bytesTransferred > TextLimit + 65536) throw new InvalidDataException();
+            if (bytesTransferred > max + 65536) throw new InvalidDataException();
         }
     }
 }

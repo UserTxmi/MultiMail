@@ -85,6 +85,19 @@ public sealed class MailCache : IDisposable
 
     // The page's UIDVALIDITY is authoritative, including when there are no rows.
     public void StorePage(Guid accountId, string folder, uint validity, IReadOnlyList<CachedHeader> headers)
+        => StorePage(accountId, folder, validity, headers, false, false, false);
+
+    // Only reconcile a complete sequence window from a single read-only selection.
+    // Unseen UIDs outside the window may still exist on the server.
+    public void StoreWindow(Guid accountId, string folder, uint validity, IReadOnlyList<CachedHeader> headers,
+        bool newest, bool oldest)
+    {
+        if (headers.Count > 50 || (headers.Count == 0 && !(newest && oldest))) throw new ArgumentException();
+        StorePage(accountId, folder, validity, headers, true, newest, oldest);
+    }
+
+    private void StorePage(Guid accountId, string folder, uint validity, IReadOnlyList<CachedHeader> headers,
+        bool reconcile, bool newest, bool oldest)
     {
         var box = Mailbox(folder);
         ArgumentOutOfRangeException.ThrowIfZero(validity);
@@ -94,6 +107,16 @@ public sealed class MailCache : IDisposable
         using var expire = Cmd("DELETE FROM headers WHERE account=$a AND folder=$f AND validity<>$v", tx,
             ("$a",account), ("$f",box), ("$v",(long)validity));
         expire.ExecuteNonQuery();
+        if (reconcile)
+        {
+            var lower = oldest ? 1 : headers.Min(h => h.Key.Uid);
+            var upper = newest ? uint.MaxValue : headers.Max(h => h.Key.Uid);
+            var keep = headers.Count == 0 ? "" : " AND uid NOT IN (" + string.Join(',', headers.Select((_, i) => "$u" + i)) + ")";
+            using var prune = Cmd("DELETE FROM headers WHERE account=$a AND folder=$f AND uid BETWEEN $lo AND $hi" + keep,
+                tx, ("$a",account), ("$f",box), ("$lo",(long)lower), ("$hi",(long)upper));
+            for (int i = 0; i < headers.Count; i++) prune.Parameters.AddWithValue("$u" + i, (long)headers[i].Key.Uid);
+            prune.ExecuteNonQuery();
+        }
         using var upsert = Cmd("""
             INSERT INTO headers(account,folder,validity,uid,utc,zone,sender,subject,unread,charge)
             VALUES($a,$f,$v,$u,$d,$z,$s,$t,$n,$c)
@@ -173,6 +196,20 @@ public sealed class MailCache : IDisposable
     {
         using var delete = Cmd("DELETE FROM headers WHERE account=$a", null, ("$a",accountId.ToString("D")));
         delete.ExecuteNonQuery();
+    }
+
+    public void RetainAccounts(IEnumerable<Guid> accounts)
+    {
+        var valid = accounts.ToHashSet();
+        var stale = new List<Guid>();
+        using var query = Cmd("SELECT DISTINCT account FROM headers");
+        using (var rows = query.ExecuteReader())
+            while (rows.Read())
+            {
+                var id = Guid.ParseExact(rows.GetString(0), "D");
+                if (!valid.Contains(id)) stale.Add(id);
+            }
+        foreach (var id in stale) RemoveAccount(id);
     }
 
     // Literal ordinal-ignore-case substring matching; page offsets refer to the current view.

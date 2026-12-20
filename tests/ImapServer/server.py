@@ -12,6 +12,8 @@ HOST = "127.0.0.1"
 UIDVALIDITY = 42
 DATE = b"Thu, 1 Jan 2026 12:00:00 +0000"
 MIME = b"Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n"
+HTML = b'<p>Safe &amp; sound</p><script>invisible</script><img src="https://fixture.invalid/track">'
+FILE = b"AAEC/w==\r\n"
 FROM = b'(("Fixture Sender" NIL "sender" "example.org"))'
 TO = b'((NIL NIL "reader" "example.org"))'
 
@@ -40,6 +42,10 @@ class Message:
 
     @property
     def structure(self):
+        if self.uid == 107:
+            return (b'(("TEXT" "HTML" ("CHARSET" "UTF-8") NIL NIL "7BIT" %d 1)'
+                    b'("APPLICATION" "OCTET-STREAM" NIL NIL NIL "BASE64" %d NIL '
+                    b'("ATTACHMENT" ("FILENAME" "../sample.bin"))) "MIXED")' % (len(HTML), len(FILE)))
         return b'("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "7BIT" %d %d)' % (
             len(self.body), self.body.count(b"\r\n"))
 
@@ -56,7 +62,7 @@ WRITES = {b"APPEND", b"STORE", b"COPY", b"MOVE", b"EXPUNGE", b"CREATE", b"DELETE
 NUMBER = rb"(?:[1-9][0-9]{0,9}|\*)"
 RANGE = NUMBER + rb"(?::" + NUMBER + rb")?"
 SEQUENCE_SET = re.compile(RANGE + rb"(?:," + RANGE + rb")*")
-SECTION = re.compile(rb"BODY\.PEEK\[(|TEXT|HEADER|1|1\.MIME)\](?:<([0-9]{1,10})\.([0-9]{1,10})>)?")
+SECTION = re.compile(rb"BODY\.PEEK\[(|TEXT|HEADER|[12]|[12]\.MIME)\](?:<([0-9]{1,10})\.([0-9]{1,10})>)?")
 SUMMARY = {b"UID", b"FLAGS", b"ENVELOPE", b"INTERNALDATE", b"RFC822.SIZE", b"BODYSTRUCTURE", b"BODY"}
 
 
@@ -109,7 +115,10 @@ def fetch_field(item, msg):
         return item + b" " + msg.structure
     name, start, count = SECTION.fullmatch(item).groups()
     contents = {b"": msg.header + msg.body, b"HEADER": msg.header, b"TEXT": msg.body,
-                b"1": msg.body, b"1.MIME": MIME}[name]
+                b"1": HTML if msg.uid == 107 else msg.body,
+                b"1.MIME": MIME.replace(b"plain", b"html") if msg.uid == 107 else MIME,
+                b"2": FILE, b"2.MIME": b'Content-Type: application/octet-stream\r\nContent-Disposition: '
+                b'attachment; filename="../sample.bin"\r\nContent-Transfer-Encoding: base64\r\n\r\n'}[name]
     label = b"BODY[" + name + b"]"
     if start is not None:
         offset = int(start)

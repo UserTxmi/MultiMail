@@ -49,6 +49,7 @@ internal sealed class Accounts : IDisposable
     private readonly FileStream instance;
     private readonly IVault vault;
     public string ProfileDirectory { get; }
+    public LocalMail Mail { get; }
     public IReadOnlyList<Account> Items { get; private set; }
 
     public Accounts(string directory, IVault vault)
@@ -74,6 +75,7 @@ internal sealed class Accounts : IDisposable
                 if (a.Id == Guid.Empty || !a.SameEndpoint(Account.Create(a.User, a.Host, a.Port)))
                     throw new InvalidDataException();
             Items = items;
+            Mail = new LocalMail(directory, items);
         }
         catch { instance.Dispose(); throw; }
     }
@@ -157,10 +159,11 @@ internal sealed class Accounts : IDisposable
     {
         if (!Items.Contains(account)) throw new InvalidOperationException();
         Save(Items.Select(x => x == account ? x with { Removing = true } : x).ToArray());
+        await Mail.RemoveAsync(account, ct);
         try { await vault.DeleteAsync(account.Id, ct); }
         catch { throw new VaultException(); }
         Save(Items.Where(x => x.Id != account.Id).ToArray());
     }
 
-    public void Dispose() => instance.Dispose();
+    public void Dispose() { Mail.Dispose(); instance.Dispose(); }
 }

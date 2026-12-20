@@ -63,11 +63,16 @@ internal sealed partial class MainWindow : Window
         repair = ActionButton("Cambiar clave", LockPath, () => _ = LinkAsync(Selected));
         add = ActionButton("Agregar cuenta", AddPath, () => _ = LinkAsync());
         Content = BuildWorkspace();
-        account.SelectionChanged += (_, _) => Reload();
-        search.TextChanged += (_, _) => Reload();
+        account.SelectionChanged += (_, _) =>
+        {
+            ResetFolder();
+            list.ItemsSource = null;
+            SwitchTo(section);
+        };
+        search.TextChanged += (_, _) => { searchOffset = 0; Reload(); };
         list.SelectionChanged += (_, _) => _ = ReadAsync(list.SelectedItem as Letter);
         timer.Tick += (_, _) => Dispatch();
-        Opened += (_, _) => { if (samples == null) { timer.Start(); Dispatch(); } };
+        Opened += (_, _) => { if (samples == null) { _ = RestoreMailAsync(); timer.Start(); Dispatch(); } };
         Closing += (_, _) => SavePreferences();
         Closed += (_, _) => { timer.Stop(); closed.Cancel(); };
         SetAccounts(preferences.Filter);
@@ -114,13 +119,27 @@ internal sealed partial class MainWindow : Window
 
     private void Reload()
     {
+        searching?.Cancel();
+        searching = null;
         if (section == Section.Accounts) { Status(); return; }
         var filter = InboxFilter;
         var query = search.Text?.Trim() ?? "";
-        var rows = cache.Where(e => filter == null || e.Key == filter.Id).SelectMany(e => e.Value)
+        var rows = VisibleLetters()
             .Where(m => (section != Section.Unread || m.Unread) && (m.Subject.Contains(query, StringComparison.OrdinalIgnoreCase)
                 || m.Sender.Contains(query, StringComparison.OrdinalIgnoreCase)))
             .OrderByDescending(m => m.Date).ThenByDescending(m => m.Uid).ToList();
+        if (samples == null && query.Length != 0 && Items.Count > 0 && !cacheIssue)
+        {
+            if (list.SelectedItem is Letter selected && (selected.Folder != folderName ||
+                filter != null && filter != selected.Account || !Items.Contains(selected.Account))) list.SelectedItem = null;
+            _ = SearchLocalAsync(filter, query, rows);
+            Status();
+        }
+        else { moreHits = false; ShowRows(rows, filter, query); }
+    }
+
+    private void ShowRows(List<Letter> rows, Account? filter, string query)
+    {
         if (oldestFirst) rows.Reverse();
         var current = list.SelectedItem as Letter;
         if (current != null && !rows.Contains(current))
@@ -133,7 +152,7 @@ internal sealed partial class MainWindow : Window
         finally { rebinding = false; }
         emptyList.IsVisible = rows.Count == 0;
         emptyList.Text = query.Length > 0 ? "Sin resultados para esta búsqueda" :
-            section == Section.Unread ? "No hay mensajes sin leer" : "Sin mensajes en Recibidos";
+            section == Section.Unread ? "No hay mensajes sin leer" : "Sin mensajes en esta vista";
         count.Text = $"{rows.Count} mensajes";
         Status();
     }
@@ -145,6 +164,7 @@ internal sealed partial class MainWindow : Window
         UpdateWorkspace();
         status.Text = Selected is { } a ? AccountState(a) : Items.Count == 0 ? "Sin cuentas vinculadas" :
             $"{cache.Count} cuentas con datos   ·   {running.Count} en consulta   ·   {paused.Count} en pausa   ·   {delayed.Count} con demora";
+        if (cacheIssue) status.Text = "Caché local con errores · " + status.Text;
         ToolTip.SetTip(status, status.Text);
     }
 
@@ -171,8 +191,10 @@ internal sealed partial class MainWindow : Window
                 }
                 roster.Add(++lastId, a);
                 queue.AddAccount(new(lastId, a.Host), clock.Elapsed + InboxScheduler.Period);
-                cache[a.Id] = dialog.Letters!;
+                cache[a.Id] = dialog.Page!.Letters;
+                totalsByAccount[a.Id] = dialog.Page.Total;
                 states[a.Id] = $"Actualizada a las {DateTime.Now:HH:mm:ss}.";
+                await RememberAsync(a, "INBOX", dialog.Page, 0, closed.Token);
             }
             list.SelectedItem = null;
             reader.Children.Clear();
@@ -200,6 +222,8 @@ internal sealed partial class MainWindow : Window
             int id = roster.FirstOrDefault(e => e.Value.Id == a.Id).Key;
             queue.RemoveAccount(id); roster.Remove(id);
             running.GetValueOrDefault(a.Id)?.Cancel();
+            ResetFolder();
+            totalsByAccount.Remove(a.Id);
             if (list.SelectedItem is Letter letter && letter.Account.Id == a.Id) list.SelectedItem = null;
             cache.Remove(a.Id); states.Remove(a.Id); paused.Remove(a.Id); delayed.Remove(a.Id);
             Reload();
@@ -215,6 +239,11 @@ internal sealed partial class MainWindow : Window
     private void Refresh()
     {
         if (managing || samples != null) return;
+        if (section != Section.Accounts && Selected is { } selected && (folderName != "INBOX" || skip > 0))
+        {
+            _ = NavigateAsync(selected, folderName, 0);
+            return;
+        }
         if (Selected == null)
         {
             if (section == Section.Accounts) return;
@@ -241,12 +270,13 @@ internal sealed partial class MainWindow : Window
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(closed.Token);
         running.Add(a.Id, stop);
         Status();
-        Letter[]? batch = null;
+        MailPage? page = null;
         Exception? error = null;
         try
         {
             var password = await profile.PasswordAsync(a, stop.Token);
-            batch = await Task.Run(() => imap.RecentAsync(a, password, stop.Token));
+            page = await Task.Run(() => imap.PageAsync(a, password, "INBOX", 0, stop.Token));
+            await RememberAsync(a, "INBOX", page, 0, stop.Token);
         }
         catch (Exception ex) { error = ex; }
         running.Remove(a.Id);
@@ -256,9 +286,14 @@ internal sealed partial class MainWindow : Window
             return;
         }
         delayed.Remove(a.Id);
-        if (batch != null)
+        if (page != null)
         {
-            var changed = !cache.TryGetValue(a.Id, out var previous) || !batch.SequenceEqual(previous);
+            var batch = page.Letters;
+            totalsByAccount[a.Id] = page.Total;
+            var reset = InboxFilter == a && folderName == "INBOX" && skip > 0 &&
+                (page.Validity != otherPage?.Validity || page.Total != otherPage.Total);
+            if (reset) ResetFolder();
+            var changed = reset || !cache.TryGetValue(a.Id, out var previous) || !batch.SequenceEqual(previous);
             cache[a.Id] = batch;
             states[a.Id] = $"Actualizada a las {DateTime.Now:HH:mm:ss} · Últimos 50 mensajes.";
             if (!changed || (Selected != null && Selected != a))
@@ -279,9 +314,10 @@ internal sealed partial class MainWindow : Window
 
     private Account? placeholderAccount;
 
-    private async Task ReadAsync(Letter? letter)
+    private async Task ReadAsync(Letter? letter, bool online = false)
     {
         if (rebinding) return;
+        downloading?.Cancel();
         reading?.Cancel(); reading = null;
         readerScroll.Offset = default;
         reader.Children.Clear();
@@ -291,7 +327,7 @@ internal sealed partial class MainWindow : Window
             reader.Children.Add(ReaderPlaceholder());
             return;
         }
-        reader.Children.Add(Row(Glyph(MailPath, Lime), Tone(letter.Unread ? "SIN LEER" : "RECIBIDOS", Lime, 12, true)));
+        reader.Children.Add(Row(Glyph(MailPath, Lime), Tone(letter.Unread ? "SIN LEER" : "LEÍDO", Lime, 12, true)));
         reader.Children.Add(Label(letter.Subject, 23, true));
         reader.Children.Add(Frame(new StackPanel { Spacing = 6, Children = { Label(letter.Sender, 14, true),
             Tone($"Para: {letter.Account.User}   ·   {letter.Date.LocalDateTime:g}", Muted) } }, PanelFill, new Thickness(14)));
@@ -303,9 +339,30 @@ internal sealed partial class MainWindow : Window
         reading = token;
         try
         {
+            if (!online)
+            {
+                string? cached = null;
+                try { cached = await profile.Mail.BodyAsync(letter, token.Token); }
+                catch (Exception) when (!token.IsCancellationRequested) { cacheIssue = true; }
+                if (token.IsCancellationRequested) return;
+                if (cached != null)
+                {
+                    text.Text = cached;
+                    reader.Children.Insert(4, Button("Consultar adjuntos en el servidor", () => _ = ReadAsync(letter, true)));
+                    return;
+                }
+            }
             var password = await profile.PasswordAsync(letter.Account, token.Token);
-            var body = await Task.Run(() => imap.ReadAsync(letter, password, token.Token));
-            if (!token.IsCancellationRequested) text.Text = body;
+            var view = await Task.Run(() => imap.ViewAsync(letter, password, token.Token));
+            if (token.IsCancellationRequested) return;
+            text.Text = view.Text;
+            foreach (var file in view.Attachments.Reverse()) reader.Children.Insert(4, DownloadButton(letter, file));
+            if (view.Cacheable)
+            {
+                try { await profile.Mail.SaveBodyAsync(letter, view.Text, token.Token); }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { /* Uncacheable or evicted. */ }
+                catch (Exception) when (!token.IsCancellationRequested) { cacheIssue = true; Status(); }
+            }
         }
         catch (Exception ex) { if (!token.IsCancellationRequested) text.Text = Error(ex); }
         finally { if (reading == token) reading = null; }

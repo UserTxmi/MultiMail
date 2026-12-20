@@ -46,9 +46,9 @@ internal sealed class Program : Application
                 var window = new MainWindow(accounts, demo);
                 desktop.MainWindow = window;
                 desktop.Exit += (_, _) => { accounts.Dispose(); if (check || demo) Directory.Delete(path, true); };
-                if (check) window.Opened += (_, _) => DispatcherTimer.RunOnce(() =>
+                if (check) window.Opened += (_, _) => DispatcherTimer.RunOnce(async () =>
                 {
-                    try { window.CheckUi(); desktop.Shutdown(0); }
+                    try { window.CheckUi(); await window.CheckHistoryAsync(); desktop.Shutdown(0); }
                     catch (Exception ex) { Console.Error.WriteLine(ex); desktop.Shutdown(1); }
                 }, TimeSpan.FromMilliseconds(750));
             }

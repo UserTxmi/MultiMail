@@ -74,6 +74,53 @@ static void Personalization(string directory)
     Console.WriteLine("PASS local aliases, covers, favorites, restored view, removal and invalid settings");
 }
 
+static async Task LocalHistory(string directory)
+{
+    using var isolated = new TemporaryProfile(directory);
+    var vault = new MemoryVault();
+    var a = Account.Create("cache@example.org", "imap.example.org", 993);
+    var b = a with { Id = Guid.NewGuid(), User = "other@example.org" };
+    var ct = CancellationToken.None;
+    var rows = Enumerable.Range(1, 54).Reverse().Select(i => new Letter(a, 42, (uint)i, DateTimeOffset.UnixEpoch.AddMinutes(i),
+        "Remitente", $"Asunto {i} %_", true)).ToArray();
+    var archived = rows[^1] with { Folder = "Archive" };
+    var second = rows[^1] with { Account = b };
+    using (var profile = new Accounts(isolated.Path, vault))
+    {
+        await profile.AddAsync(a, "sample-1", ct);
+        await profile.AddAsync(b, "sample-2", ct);
+        var mail = profile.Mail;
+        await mail.StoreAsync(a, "INBOX", new(42, 54, rows[..50]), 0, ct);
+        await mail.StoreAsync(a, "INBOX", new(42, 54, rows[50..]), 50, ct);
+        await mail.StoreAsync(a, "Archive", new(42, 1, [archived]), 0, ct);
+        await mail.StoreAsync(b, "INBOX", new(42, 1, [second]), 0, ct);
+        await mail.SaveBodyAsync(rows[^1], "Recibidos", ct);
+        await mail.SaveBodyAsync(archived, "Archivo", ct);
+        await mail.SaveBodyAsync(second, "Otra cuenta", ct);
+        await mail.SaveBodyAsync(rows[1], "Borrado en servidor", ct);
+    }
+    var db = Path.Combine(isolated.Path, "mail.sqlite");
+    if (OperatingSystem.IsLinux()) Check(File.GetUnixFileMode(db) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "Private cache");
+    using (var profile = new Accounts(isolated.Path, vault))
+    {
+        var mail = profile.Mail;
+        Check((await mail.FindAsync(profile.Items, a, "INBOX", "%_", true, 50, 50, ct)).SequenceEqual(rows[50..]), "Historical search");
+        Check(await mail.BodyAsync(rows[^1], ct) == "Recibidos" && await mail.BodyAsync(archived, ct) == "Archivo" &&
+            await mail.BodyAsync(second, ct) == "Otra cuenta", "Body isolation");
+        Check(await mail.BodyAsync(archived with { Account = a with { Host = "changed.example.org" } }, ct) == null, "Endpoint isolation");
+        await mail.StoreAsync(a, "INBOX", new(42, 53, [rows[0], ..rows[2..51]]), 0, ct);
+        Check(await mail.BodyAsync(rows[1], ct) == null && await mail.BodyAsync(rows[^1], ct) == "Recibidos", "Window reconciliation");
+        await mail.StoreAsync(a, "INBOX", new(42, 0, []), 0, ct);
+        Check(await mail.BodyAsync(rows[^1], ct) == null && await mail.BodyAsync(archived, ct) == "Archivo", "Empty mailbox");
+        await profile.RemoveAsync(a, ct);
+        await mail.StoreAsync(a, "Archive", new(42, 1, [archived]), 0, ct);
+        Check(await mail.BodyAsync(second, ct) == "Otra cuenta", "Other account removed");
+    }
+    using var reopened = new LocalMail(isolated.Path, [a,b]);
+    Check((await reopened.FindAsync([a,b], a, "Archive", "", false, 50, 0, ct)).Length == 0, "Removed mail reappeared");
+    Console.WriteLine("PASS offline history, private SQLite, stale endpoint, partial/empty window, removal and late write");
+}
+
 static async Task Interrupted(string directory)
 {
     var ct = CancellationToken.None;
@@ -126,6 +173,26 @@ static async Task Imap(int port, bool untrusted, string directory)
     var body = await reader.ReadAsync(letter, saved, ct);
     Check(body.Contains("MultiMail test"), "Unexpected plain text");
     var archived = letter with { Folder = "Archive" };
+    var folders = await reader.FoldersAsync(restored, saved, ct);
+    Check(folders.Count == 2 && folders.Any(f => f.Name == "Archive" && f.Role == MultiMail.Core.Imap.FolderRole.Archive), "LIST");
+    var recent = await reader.PageAsync(restored, saved, "Archive", 0, ct);
+    var older = await reader.PageAsync(restored, saved, "Archive", 50, ct);
+    Check(recent.Total == 54 && recent.Letters.Length == 50 && older.Letters.Length == 4 &&
+        recent.Letters.Concat(older.Letters).Select(m => m.Uid).SequenceEqual(Enumerable.Range(0,54).Select(i => (uint)(107 - 2*i))), "Sparse pages");
+    var mixed = recent.Letters[0];
+    var preview = await reader.ViewAsync(mixed, saved, ct);
+    Check(preview.Text.Trim() == "Safe & sound", "HTML fallback");
+    var file = preview.Attachments.Single();
+    Check(file.FileName == "sample.bin", "Unsafe attachment filename");
+    await Reject<InvalidDataException>(() => reader.SaveAsync(mixed, saved, file with { PartSpecifier = "1" }, directory, ct));
+    await Reject<InvalidDataException>(() => reader.SaveAsync(mixed with { Validity = 43 }, saved, file, directory, ct));
+    await Reject<OperationCanceledException>(() => reader.SaveAsync(mixed, saved, file, directory, new CancellationToken(true)));
+    var target = Path.Combine(directory, file.FileName);
+    Check(!File.Exists(target) && !Directory.EnumerateFiles(directory, ".bundle-*").Any(), "Partial file");
+    await reader.SaveAsync(mixed, saved, file, directory, ct);
+    await Reject<IOException>(() => reader.SaveAsync(mixed, saved, file, directory, ct));
+    Check(File.ReadAllBytes(target).SequenceEqual(new byte[]{0,1,2,255}), "Attachment bytes");
+    Console.WriteLine("PASS TLS folder listing, sparse pages, HTML fallback, selective attachment, cancellation, no overwrite");
     var archivedBody = await reader.ReadAsync(archived, saved, ct);
     Check(archivedBody.Trim() == "Archived message 7.", "Cross-folder UID collision");
     await Reject<MailKit.FolderNotFoundException>(() => reader.ReadAsync(archived with { Folder = "archive" }, saved, ct));
@@ -150,12 +217,19 @@ try
     else if (args.Length == 0)
     {
         Personalization(directory.FullName);
+        await LocalHistory(directory.FullName);
         await Profiles(directory.FullName, new MemoryVault());
         await Interrupted(directory.FullName);
     }
     else throw new ArgumentException("Unsupported test configuration");
 }
 finally { directory.Delete(true); }
+
+internal sealed class TemporaryProfile(string directory) : IDisposable
+{
+    public string Path { get; } = System.IO.Path.Combine(directory, "history");
+    public void Dispose() => Directory.Delete(Path, true);
+}
 
 internal sealed class MemoryVault : IVault
 {

@@ -17,7 +17,7 @@ internal sealed class LinkWindow : Window
     private readonly ImapReader imap;
     private readonly Account? current;
     private CancellationTokenSource? operation;
-    public Letter[]? Letters { get; private set; }
+    public MailPage? Page { get; private set; }
     public Account? Added { get; private set; }
 
     public LinkWindow(Accounts accounts, ImapReader imap, Account? current = null)
@@ -54,7 +54,7 @@ internal sealed class LinkWindow : Window
             Label("Correo o usuario", 13, true), user,
             Label("Servidor IMAP y puerto · TLS implícito", 13, true), Row(host, port),
             Label("Contraseña de aplicación", 13, true), secret,
-            Frame(Tone("Verificá el servidor antes de continuar. La clave se guarda en el llavero de Linux después de validar el acceso de solo lectura.", Muted), PanelFill, new Thickness(12)),
+            Frame(Tone("Verificá el servidor. La clave se guarda en el llavero de Linux. Las cabeceras y el texto que abras se guardan sin cifrar en tu perfil local.", Muted), PanelFill, new Thickness(12)),
             Tone("Gmail y Outlook con OAuth aún no están disponibles.", Muted, 12),
             Row(link, Button("Cancelar", Close)), info
         }}};
@@ -80,11 +80,11 @@ internal sealed class LinkWindow : Window
         secret.Clear();
         try
         {
-            var letters = await Task.Run(() => imap.RecentAsync(account, password, cts.Token));
+            var page = await Task.Run(() => imap.PageAsync(account, password, "INBOX", 0, cts.Token));
             cts.Token.ThrowIfCancellationRequested();
             if (current == null) await accounts.AddAsync(account, password, cts.Token);
             else await accounts.ReplacePasswordAsync(account, password, cts.Token);
-            Letters = letters;
+            Page = page;
             Added = account;
         }
         catch (Exception ex) { info.Text = Error(ex); }

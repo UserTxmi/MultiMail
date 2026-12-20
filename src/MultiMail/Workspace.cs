@@ -87,7 +87,9 @@ internal sealed partial class MainWindow
         list.Resources["ListBoxItemPadding"] = new Thickness(8, 5);
         list.Background = Brush.Parse("#20252C");
         readerScroll.Content = reader;
-        var left = new Grid { Margin = new Thickness(8), Children = { list, emptyList } };
+        var navigation = Navigation();
+        DockPanel.SetDock(navigation, Dock.Top);
+        var left = new DockPanel { Margin = new Thickness(8), Children = { navigation, new Grid { Children = { list, emptyList } } } };
         var divider = new GridSplitter { Width = 4, Background = Stroke, ResizeDirection = GridResizeDirection.Columns };
         var split = Columns("5*,4,6*", left, divider, readerScroll);
         split.ColumnDefinitions[0].MinWidth = 330; split.ColumnDefinitions[2].MinWidth = 300;
@@ -123,12 +125,14 @@ internal sealed partial class MainWindow
 
     private void SwitchTo(Section next)
     {
+        searchOffset = 0;
+        if (next == Section.Accounts) { navigating?.Cancel(); downloading?.Cancel(); }
         section = next;
         for (var i = 0; i < tabs.Length; i++)
         {
             bool active = (int)section == i;
             var color = active ? Ink : Brushes.White;
-            var (title, icon) = i switch { 0 => ("Recibidos", InboxPath), 1 => ("Sin leer", MailPath), _ => ("Cuentas", GridPath) };
+            var (title, icon) = i switch { 0 => (folderName == "INBOX" ? "Recibidos" : "Carpeta", InboxPath), 1 => ("Sin leer", MailPath), _ => ("Cuentas", GridPath) };
             tabs[i].Background = active ? Lime : PanelFill;
             tabs[i].Resources["ButtonBackgroundPointerOver"] = active ? Brush.Parse("#D7FF93") : Stroke;
             tabs[i].Resources["ButtonBackgroundPressed"] = active ? Lime : PanelFill;
@@ -157,8 +161,8 @@ internal sealed partial class MainWindow
         remove.IsEnabled = samples == null && a != null;
         repair.IsEnabled = samples == null && a is { Removing: false } && !running.ContainsKey(a.Id);
         refresh.IsEnabled = repair.IsEnabled || samples == null && inbox.IsVisible && a == null && roster.Count > paused.Count;
-        var filter = InboxFilter;
-        var rows = cache.Where(x => filter == null || x.Key == filter.Id).SelectMany(x => x.Value);
+        UpdateNavigation();
+        var rows = VisibleLetters();
         totals[0].Text = rows.Count().ToString(); totals[1].Text = rows.Count(m => m.Unread).ToString();
         totals[2].Text = Items.Count.ToString();
         var issues = paused.Count + delayed.Count + Items.Count(x => x.Removing);
@@ -246,6 +250,7 @@ internal sealed partial class MainWindow
     private void OpenInbox(Account a)
     {
         if (a.Removing) return;
+        ResetFolder();
         account.SelectedIndex = Items.ToList().IndexOf(a) + 1;
         search.Clear();
         SwitchTo(Section.Inbox);
