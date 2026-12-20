@@ -3,7 +3,7 @@ using Microsoft.Data.Sqlite;
 
 namespace MultiMail.Core.Cache;
 
-public readonly record struct CacheKey(Guid AccountId, string Folder, uint Validity, uint Uid);
+public readonly record struct CacheKey(Guid AccountId, string Folder, uint Validity, uint Uid, string? RemoteId = null);
 public sealed record CachedHeader(CacheKey Key, DateTimeOffset Date, string Sender, string Subject, bool Unread);
 
 // One owner: serialize calls to this instance. This cache is a projection, not a synchronization cursor.
@@ -92,7 +92,7 @@ public sealed class MailCache : IDisposable
     public void StoreWindow(Guid accountId, string folder, uint validity, IReadOnlyList<CachedHeader> headers,
         bool newest, bool oldest)
     {
-        if (headers.Count > 50 || (headers.Count == 0 && !(newest && oldest))) throw new ArgumentException();
+        if (headers.Count > 50 || headers.Any(h => h.Key.RemoteId != null) || (headers.Count == 0 && !(newest && oldest))) throw new ArgumentException();
         StorePage(accountId, folder, validity, headers, true, newest, oldest);
     }
 
@@ -123,7 +123,7 @@ public sealed class MailCache : IDisposable
             ON CONFLICT(account,folder,validity,uid) DO UPDATE SET utc=excluded.utc,zone=excluded.zone,
                 sender=excluded.sender,subject=excluded.subject,unread=excluded.unread,charge=excluded.charge
             """, tx, ("$a",account), ("$f",box), ("$v",(long)validity));
-        var uid = upsert.Parameters.Add("$u", SqliteType.Integer);
+        var uid = upsert.Parameters.AddWithValue("$u", 0L);
         var date = upsert.Parameters.Add("$d", SqliteType.Integer);
         var offset = upsert.Parameters.Add("$z", SqliteType.Integer);
         var sender = upsert.Parameters.Add("$s", SqliteType.Text);
@@ -134,9 +134,10 @@ public sealed class MailCache : IDisposable
         foreach (var h in headers)
         {
             ArgumentNullException.ThrowIfNull(h);
-            if (h.Key.AccountId != accountId || h.Key.Validity != validity || h.Key.Uid == 0 || Mailbox(h.Key.Folder) != box)
+            if (h.Key.AccountId != accountId || h.Key.Validity != validity || Mailbox(h.Key.Folder) != box)
                 throw new ArgumentException("Header key is outside this page.", nameof(headers));
-            var charge = fixedSize + Bytes(h.Sender) + Bytes(h.Subject);
+            uid.Value = Identifier(h.Key);
+            var charge = fixedSize + Bytes(h.Sender) + Bytes(h.Subject) + (uid.Value is byte[] bytes ? bytes.Length : 0);
             if (charge > maxBytes)
             {
                 // A single uncacheable header must not evict other accounts' contents.
@@ -144,7 +145,7 @@ public sealed class MailCache : IDisposable
                 drop.ExecuteNonQuery();
                 continue;
             }
-            uid.Value = (long)h.Key.Uid; date.Value = h.Date.UtcTicks;
+            date.Value = h.Date.UtcTicks;
             offset.Value = (int)h.Date.Offset.TotalMinutes;
             sender.Value = h.Sender; subject.Value = h.Subject; unread.Value = h.Unread; size.Value = charge;
             upsert.ExecuteNonQuery();
@@ -231,8 +232,10 @@ public sealed class MailCache : IDisposable
         using var rows = cmd.ExecuteReader();
         while (rows.Read())
         {
+            var id = rows.GetValue(3);
             var key = new CacheKey(Guid.ParseExact(rows.GetString(0),"D"), rows.GetString(1),
-                checked((uint)rows.GetInt64(2)), checked((uint)rows.GetInt64(3)));
+                checked((uint)rows.GetInt64(2)), id is long uid ? checked((uint)uid) : 0,
+                id is byte[] bytes ? Utf8.GetString(bytes) : null);
             var date = new DateTimeOffset(rows.GetInt64(4), TimeSpan.Zero).ToOffset(TimeSpan.FromMinutes(rows.GetInt32(5)));
             found.Add(new(key,date,rows.GetString(6),rows.GetString(7),rows.GetBoolean(8)));
         }
@@ -272,11 +275,23 @@ public sealed class MailCache : IDisposable
     private const string KeyWhere = "account=$a AND folder=$f AND validity=$v AND uid=$u";
     private const string NextTouch = "(SELECT COALESCE(MAX(touched),0)+1 FROM bodies)";
 
+    // SQLite preserves BLOBs in an INTEGER affinity column. This keeps existing IMAP keys
+    // numeric and makes even "001", "1" and UID 1 distinct without a lossy surrogate.
+    private static object Identifier(CacheKey key)
+    {
+        if (key.RemoteId is { } remote)
+        {
+            if (key.Uid != 0 || remote.Length is 0 or > 8192 || remote.Any(char.IsControl)) throw new ArgumentException();
+            return Utf8.GetBytes(remote);
+        }
+        ArgumentOutOfRangeException.ThrowIfZero(key.Uid);
+        return (long)key.Uid;
+    }
+
     private static (string,object)[] KeyArgs(CacheKey key)
     {
         ArgumentOutOfRangeException.ThrowIfZero(key.Validity);
-        ArgumentOutOfRangeException.ThrowIfZero(key.Uid);
-        return [("$a",key.AccountId.ToString("D")), ("$f",Mailbox(key.Folder)), ("$v",(long)key.Validity), ("$u",(long)key.Uid)];
+        return [("$a",key.AccountId.ToString("D")), ("$f",Mailbox(key.Folder)), ("$v",(long)key.Validity), ("$u",Identifier(key))];
     }
 
     private static string Mailbox(string folder)

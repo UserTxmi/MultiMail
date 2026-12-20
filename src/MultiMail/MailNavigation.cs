@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Platform.Storage;
 using MultiMail.MessageContent;
+using MultiMail.OAuth;
 using static MultiMail.Views;
 
 namespace MultiMail;
@@ -10,6 +11,23 @@ namespace MultiMail;
 internal sealed partial class MainWindow
 {
     private readonly Dictionary<Guid, int> totalsByAccount = new();
+    private readonly Dictionary<Guid, string?> firstCursors = new();
+    private readonly List<string> cursorHistory = [];
+    private CloudMail Cloud => profile.Cloud ?? throw new OAuthException(OAuthError.Configuration);
+
+    private void SetFirstPage(Account a, MailPage page)
+    {
+        if (a.Provider == null) totalsByAccount[a.Id] = page.Total;
+        else firstCursors[a.Id] = page.NextCursor;
+    }
+
+    private async Task<MailPage> FetchPageAsync(Account a, string name, int offset, string? cursor, CancellationToken ct)
+    {
+        if (a.Provider != null)
+            return await Task.Run(() => Cloud.InboxAsync(profile.ProfileDirectory, imap.Budget, a, cursor, ct), ct);
+        var password = await profile.PasswordAsync(a, ct);
+        return await Task.Run(() => imap.PageAsync(a, password, name, offset, ct), ct);
+    }
     private CancellationTokenSource? navigating, searching, downloading;
     private string folderName = "INBOX";
     private MailPage? otherPage;
@@ -38,21 +56,25 @@ internal sealed partial class MainWindow
         navigationBar.IsVisible = samples == null && (single || local);
         if (!navigationBar.IsVisible) return;
         var name = !single ? "Todas las cuentas" : folderName == "INBOX" ? "Recibidos" : folderName;
-        folders.Content = Single(single ? "▾  " + name : name, 13, true);
-        folders.IsEnabled = single && navigating == null;
-        ToolTip.SetTip(folders, single ? $"Carpetas · {name}" : name);
+        bool cloud = InboxFilter?.Provider != null;
+        folders.Content = Single(single && !cloud ? "▾  " + name : name, 13, true);
+        folders.IsEnabled = single && !cloud && navigating == null;
+        ToolTip.SetTip(folders, single && !cloud ? $"Carpetas · {name}" : name);
         int total = otherPage?.Total ?? totalsByAccount.GetValueOrDefault(InboxFilter?.Id ?? Guid.Empty);
         position.Text = navigating != null ? "Consultando…" : local ? $"Local · {searchOffset / 50 + 1}" :
-            total == 0 ? "" : $"{skip + 1}–{Math.Min((long)skip + 50, total)} / {total}";
+            cloud ? $"Página {skip / 50 + 1}" : total == 0 ? "" : $"{skip + 1}–{Math.Min((long)skip + 50, total)} / {total}";
         previous.IsEnabled = navigating == null && (local ? searchOffset : skip) > 0;
-        next.IsEnabled = navigating == null && (local ? moreHits && searching == null : (long)skip + 50 < total);
+        next.IsEnabled = navigating == null && (local ? moreHits && searching == null : cloud ? NextCursor != null : (long)skip + 50 < total);
     }
+
+    private string? NextCursor => otherPage != null ? otherPage.NextCursor : firstCursors.GetValueOrDefault(InboxFilter?.Id ?? Guid.Empty);
 
     private void ResetFolder()
     {
         navigating?.Cancel(); navigating = null;
         folders.ContextMenu?.Close(); folders.ContextMenu = null;
         downloading?.Cancel();
+        cursorHistory.Clear();
         folderName = "INBOX"; otherPage = null; skip = searchOffset = 0; moreHits = false;
     }
 
@@ -75,7 +97,7 @@ internal sealed partial class MainWindow
 
     private async Task ListFoldersAsync()
     {
-        if (InboxFilter is not { Removing: false } a || navigating != null || samples != null) return;
+        if (InboxFilter is not { Removing: false, Provider: null } a || navigating != null || samples != null) return;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(closed.Token);
         navigating = stop; UpdateNavigation();
         try
@@ -105,10 +127,15 @@ internal sealed partial class MainWindow
         navigating = stop; UpdateNavigation();
         try
         {
-            var password = await profile.PasswordAsync(a, stop.Token);
-            var page = await Task.Run(() => imap.PageAsync(a, password, name, offset, stop.Token));
+            string? cursor = null;
+            if (a.Provider != null && offset > 0)
+            {
+                cursor = offset > skip ? NextCursor : cursorHistory[offset / 50 - 1];
+                if (cursor == null) return;
+            }
+            var page = await FetchPageAsync(a, name, offset, cursor, stop.Token);
             if (stop.IsCancellationRequested || InboxFilter != a) return;
-            if (offset > 0 && (page.Total != (otherPage?.Total ?? totalsByAccount.GetValueOrDefault(a.Id)) ||
+            if (a.Provider == null && offset > 0 && (page.Total != (otherPage?.Total ?? totalsByAccount.GetValueOrDefault(a.Id)) ||
                 page.Validity != VisibleLetters().FirstOrDefault()?.Validity))
             {
                 navigating = null;
@@ -117,7 +144,12 @@ internal sealed partial class MainWindow
             }
             await RememberAsync(a, name, page, offset, stop.Token);
             if (stop.IsCancellationRequested || InboxFilter != a) return;
-            if (name == "INBOX" && offset == 0) { cache[a.Id] = page.Letters; totalsByAccount[a.Id] = page.Total; }
+            if (name == "INBOX" && offset == 0) { cache[a.Id] = page.Letters; SetFirstPage(a, page); }
+            if (a.Provider != null)
+            {
+                if (offset > skip) cursorHistory.Add(cursor!);
+                else cursorHistory.RemoveRange(offset / 50, cursorHistory.Count - offset / 50);
+            }
             otherPage = name == "INBOX" && offset == 0 ? null : page;
             folderName = name; skip = offset;
             search.Clear(); list.SelectedItem = null;

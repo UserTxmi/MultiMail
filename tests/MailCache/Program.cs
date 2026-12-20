@@ -208,6 +208,24 @@ internal static class Program
         Check(c.GetBody(h.Key)=="a > b; a < b, Nombre <local+tag@example.test>","invalid replacements leave prior body");
     }
 
+    private static void OpaqueIds(string path)
+    {
+        var rows = new[] { "1", "001", "a+/=", "A+/=", new string('x', 2048) }.Select(id =>
+            H(0) with { Key = new(A,"INBOX",1,0,id) }).Append(H(1)).ToArray();
+        using (var cache = new MailCache(path))
+        {
+            Page(cache, rows);
+            foreach (var h in rows) cache.PutBody(h.Key, h.Key.RemoteId ?? "IMAP");
+            Throws<ArgumentException>(() => cache.StoreWindow(A, "INBOX", 1, rows, true, false));
+            Throws<ArgumentException>(() => cache.GetBody(rows[0].Key with { Uid = 1 }));
+        }
+        using var reopened = new MailCache(path);
+        Check(Find(reopened).ToHashSet().SetEquals(rows), "opaque ID persistence");
+        foreach (var h in rows) Check(reopened.GetBody(h.Key) == (h.Key.RemoteId ?? "IMAP"), "opaque ID collision");
+        reopened.RemoveAccount(A);
+        Check(Find(reopened).Count == 0, "opaque ID cleanup");
+    }
+
     private static void OwnerAndPhysical(string path)
     {
         using (var c=new MailCache(path))
@@ -237,6 +255,7 @@ internal static class Program
     {
         var checks=new (string Name,Action<string> Run)[]{
             ("reopen, upsert, Unicode, exact date/body",PersistAndFlags),
+            ("opaque provider IDs and legacy IMAP UIDs",OpaqueIds),
             ("account/folder isolation, INBOX, account removal",Isolation),
             ("UIDVALIDITY, empty page, unsigned extremes",EmptyValidity),
             ("literal search, filters and stable tied pagination",LiteralAndOrder),

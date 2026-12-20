@@ -224,8 +224,8 @@ internal sealed partial class MainWindow
         var problem = paused.Contains(current.Id) || delayed.Contains(current.Id) || current.Removing;
         var info = new StackPanel { Spacing = 10, Children =
         {
-            Row(Glyph(LockPath, Muted, 16), Label("IMAP · TLS", 13, true)),
-            Tone($"{current.Host}:{current.Port}", Muted),
+            Row(Glyph(LockPath, Muted, 16), Label(current.Provider == null ? "IMAP · TLS" : "OAuth · Solo lectura", 13, true)),
+            Tone(current.Endpoint, Muted),
             new Separator(),
             Row(Glyph(ClockPath, Muted, 16), Label("Sincronización", 13, true)),
             Tone(AccountState(current), problem ? Warning : Muted),
@@ -241,6 +241,9 @@ internal sealed partial class MainWindow
         inspector.Children.Add(Frame(info, PanelFill, new Thickness(14)));
         if (samples == null)
         {
+            var action = current.Provider == null ? "Cambiar clave" : "Volver a autorizar";
+            repair.Content = Row(Glyph(LockPath, Brushes.White, 16), Tone(action, Brushes.White, 13, true));
+            Avalonia.Automation.AutomationProperties.SetName(repair, action);
             repair.HorizontalAlignment = remove.HorizontalAlignment = HorizontalAlignment.Stretch;
             inspector.Children.Add(repair); inspector.Children.Add(remove);
         }
@@ -294,7 +297,7 @@ internal sealed partial class MainWindow
         var copy = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(32), Spacing = 17, Children =
         {
             Tone("BUNDLE MAIL", Lime, 12, true), Label("Todas tus cuentas en una bandeja", 27, true),
-            Tone("Conectá tu primera cuenta IMAP para leer tus correos desde acá. Podés agregar más cuentas cuando quieras.", Muted, 14),
+            Tone("Conectá tu primera cuenta para leer tus correos desde acá. Podés agregar más cuentas cuando quieras.", Muted, 14),
             start, Row(Glyph(LockPath, Muted, 15), Tone("Clave protegida por el llavero de Linux", Muted, 12))
         }};
         var card = Frame(Columns("*,370", Cover(null), copy), PanelFill, default, 10);

@@ -5,6 +5,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using MultiMail.Core.Scheduling;
+using MultiMail.OAuth;
 using System.Diagnostics;
 using static MultiMail.Views;
 
@@ -192,7 +193,7 @@ internal sealed partial class MainWindow : Window
                 roster.Add(++lastId, a);
                 queue.AddAccount(new(lastId, a.Host), clock.Elapsed + InboxScheduler.Period);
                 cache[a.Id] = dialog.Page!.Letters;
-                totalsByAccount[a.Id] = dialog.Page.Total;
+                SetFirstPage(a, dialog.Page);
                 states[a.Id] = $"Actualizada a las {DateTime.Now:HH:mm:ss}.";
                 await RememberAsync(a, "INBOX", dialog.Page, 0, closed.Token);
             }
@@ -215,7 +216,7 @@ internal sealed partial class MainWindow : Window
                 WindowStartupLocation = WindowStartupLocation.CenterOwner };
             confirm.Content = new ScrollViewer { Content = new StackPanel { Margin = new Thickness(22), Spacing = 14, Children =
             {
-                Label(a.Display, 16, true), Label("Se quitarán los datos locales y la clave del llavero. Los mensajes del servidor se conservarán."),
+                Label(a.Display, 16, true), Label("Se quitarán los datos locales y la credencial del llavero. Los mensajes del servidor se conservarán."),
                 Row(Button("Cancelar", () => confirm.Close(false)), Button("Desvincular", () => confirm.Close(true)))
             }}};
             if (!await confirm.ShowDialog<bool>(this)) return;
@@ -224,6 +225,7 @@ internal sealed partial class MainWindow : Window
             running.GetValueOrDefault(a.Id)?.Cancel();
             ResetFolder();
             totalsByAccount.Remove(a.Id);
+            firstCursors.Remove(a.Id);
             if (list.SelectedItem is Letter letter && letter.Account.Id == a.Id) list.SelectedItem = null;
             cache.Remove(a.Id); states.Remove(a.Id); paused.Remove(a.Id); delayed.Remove(a.Id);
             Reload();
@@ -274,8 +276,7 @@ internal sealed partial class MainWindow : Window
         Exception? error = null;
         try
         {
-            var password = await profile.PasswordAsync(a, stop.Token);
-            page = await Task.Run(() => imap.PageAsync(a, password, "INBOX", 0, stop.Token));
+            page = await FetchPageAsync(a, "INBOX", 0, null, stop.Token);
             await RememberAsync(a, "INBOX", page, 0, stop.Token);
         }
         catch (Exception ex) { error = ex; }
@@ -289,8 +290,8 @@ internal sealed partial class MainWindow : Window
         if (page != null)
         {
             var batch = page.Letters;
-            totalsByAccount[a.Id] = page.Total;
-            var reset = InboxFilter == a && folderName == "INBOX" && skip > 0 &&
+            SetFirstPage(a, page);
+            var reset = a.Provider == null && InboxFilter == a && folderName == "INBOX" && skip > 0 &&
                 (page.Validity != otherPage?.Validity || page.Total != otherPage.Total);
             if (reset) ResetFolder();
             var changed = reset || !cache.TryGetValue(a.Id, out var previous) || !batch.SequenceEqual(previous);
@@ -304,7 +305,8 @@ internal sealed partial class MainWindow : Window
         }
         else
         {
-            bool pause = error is VaultException or MailKit.Security.AuthenticationException or MailKit.Security.SslHandshakeException;
+            bool pause = error is VaultException or MailKit.Security.AuthenticationException or MailKit.Security.SslHandshakeException
+                or OAuthException { Reason: OAuthError.Relink or OAuthError.Configuration or OAuthError.Denied };
             if (pause) { paused.Add(a.Id); queue.RemoveAccount(turn.Account.Id); }
             else delayed.Add(a.Id);
             states[a.Id] = Error(error!) + (pause ? " En pausa. Pulsá Actualizar para reintentar." : " Se reintentará automáticamente.");
@@ -348,12 +350,19 @@ internal sealed partial class MainWindow : Window
                 if (cached != null)
                 {
                     text.Text = cached;
-                    reader.Children.Insert(4, Button("Consultar adjuntos en el servidor", () => _ = ReadAsync(letter, true)));
+                    if (letter.Account.Provider == null)
+                        reader.Children.Insert(4, Button("Consultar adjuntos en el servidor", () => _ = ReadAsync(letter, true)));
                     return;
                 }
             }
-            var password = await profile.PasswordAsync(letter.Account, token.Token);
-            var view = await Task.Run(() => imap.ViewAsync(letter, password, token.Token));
+            MessageView view;
+            if (letter.Account.Provider != null)
+                view = await Task.Run(() => Cloud.ViewAsync(profile.ProfileDirectory, imap.Budget, letter, token.Token));
+            else
+            {
+                var password = await profile.PasswordAsync(letter.Account, token.Token);
+                view = await Task.Run(() => imap.ViewAsync(letter, password, token.Token));
+            }
             if (token.IsCancellationRequested) return;
             text.Text = view.Text;
             foreach (var file in view.Attachments.Reverse()) reader.Children.Insert(4, DownloadButton(letter, file));
@@ -373,6 +382,7 @@ internal sealed partial class MainWindow : Window
         if (profile.Items.Count != 0 || remove.IsEnabled || refresh.IsEnabled || !welcome.IsVisible) throw new InvalidOperationException();
         var dialog = new LinkWindow(profile, imap);
         dialog.Show(this);
+        dialog.CheckProviders();
         dialog.Close();
         LoadSamples();
         SetAccounts(null);

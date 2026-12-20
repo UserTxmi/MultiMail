@@ -216,6 +216,7 @@ try
     }
     else if (args.Length == 0)
     {
+        await BrowserTests.RunAsync(directory.FullName);
         Personalization(directory.FullName);
         await LocalHistory(directory.FullName);
         await Profiles(directory.FullName, new MemoryVault());

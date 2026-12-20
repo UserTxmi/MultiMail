@@ -43,7 +43,13 @@ Las consultas se escalonan cada cuatro minutos mientras la ventana esté abierta
 
 El lector prefiere texto plano y convierte HTML a texto sin cargar recursos externos. Admite partes de hasta 1 MiB y muestra hasta 100 000 caracteres. Para un mensaje en caché, pulsá **Consultar adjuntos en el servidor**. Se muestran hasta 100 adjuntos y se guardan individualmente en la carpeta que elijas, sin sobrescribir archivos ni abrirlos. El límite por archivo es de 8 MiB decodificados y 12 MiB de transferencia codificada. Las descargas quedan fuera del perfil y se conservan al desvincular la cuenta.
 
-La validación automatizada usa un servidor local con datos ficticios. Quedan pendientes la verificación con proveedores externos, OAuth para Gmail y Outlook, envío y Windows.
+La validación automatizada usa un servidor local con datos ficticios. Quedan pendientes la verificación con proveedores externos, envío y Windows.
+
+### Acceso con Google y Microsoft en desarrollo
+
+La rama experimental incluye el flujo OAuth de escritorio con PKCE, retorno al equipo local y pruebas con proveedores simulados. **Continuar en el navegador** permanece deshabilitado mientras falten los módulos de acceso o el registro local de la aplicación. No ingreses tu contraseña habitual de Google o Microsoft en el formulario IMAP.
+
+El registro previsto para Google es un cliente de escritorio con Gmail API y `gmail.readonly`. Para las cuentas personales de Outlook y Hotmail se usa Microsoft Graph con `Mail.Read`, `User.Read` para identificar la cuenta y `offline_access` para renovar el acceso. El navegador vuelve a `127.0.0.1` para Google o `localhost` para Microsoft, con un puerto temporal. Las pruebas automatizadas nunca necesitan registros ni cuentas reales.
 
 ## Compilación nativa para Linux x64
 

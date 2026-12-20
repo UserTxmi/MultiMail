@@ -5,6 +5,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Automation;
+using MultiMail.OAuth;
 
 namespace MultiMail;
 
@@ -123,6 +124,15 @@ internal static class Views
 
     public static string Error(Exception error) => error switch
     {
+        OAuthException { Reason: OAuthError.Configuration } => "Revisá el registro de la aplicación y oauth.local.json en el perfil local.",
+        OAuthException { Reason: OAuthError.WrongAccount } => "Elegiste otra cuenta. Volvé a autorizar con la dirección original.",
+        OAuthException { Reason: OAuthError.Duplicate } => "Esta cuenta ya está vinculada. Podés volver a autorizarla desde Cuentas.",
+        OAuthException { Reason: OAuthError.Denied } => "No se autorizó el acceso de lectura a la cuenta.",
+        OAuthException { Reason: OAuthError.Relink } => "Volvé a autorizar esta cuenta desde Cuentas.",
+        OAuthException { Reason: OAuthError.InvalidResponse } => "El proveedor devolvió una respuesta no válida.",
+        OAuthException => "No se pudo completar el acceso. Revisá el navegador y la conexión.",
+        HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests } => "El proveedor limitó temporalmente las consultas.",
+        HttpRequestException => "No se pudo consultar el correo. Revisá tu conexión y los permisos de la cuenta.",
         VaultException => "Verificá que el llavero de Linux esté desbloqueado y secret-tool instalado.",
         MailKit.Security.AuthenticationException => "El servidor rechazó el acceso. Verificá el usuario y la contraseña de aplicación.",
         MailKit.Security.SslHandshakeException or System.Security.Authentication.AuthenticationException =>

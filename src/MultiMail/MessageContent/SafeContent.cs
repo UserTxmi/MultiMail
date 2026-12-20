@@ -54,8 +54,18 @@ public static class SafeContent
         using var snapshot = new TextPart(part.IsPlain ? "plain" : "html");
         snapshot.ContentType.Charset = part.ContentType.Charset;
         snapshot.Content = new MimeContent(new MemoryStream(bytes, writable: false), content.Encoding);
-        var text = snapshot.Text; // MimeKit handles transfer encoding, MIME charset and fallback.
-        if (part.IsPlain)
+        return Render(snapshot.Text, part.IsHtml);
+    }
+
+    public static string Preview(string text, bool html)
+    {
+        if (Encoding.UTF8.GetByteCount(text) > MaxBodyBytes) throw new InvalidDataException();
+        return Render(text, html);
+    }
+
+    private static string Render(string text, bool html)
+    {
+        if (!html)
             return Prefix(text, Math.Min(text.Length, MaxPreviewChars));
 
         var converter = new HtmlToText { OutputLinkUrls = false, MaxInputLength = MaxBodyBytes };

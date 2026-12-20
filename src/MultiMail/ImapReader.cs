@@ -10,24 +10,19 @@ using MultiMail.MessageContent;
 namespace MultiMail;
 
 internal sealed record Letter(Account Account, uint Validity, uint Uid, DateTimeOffset Date,
-    string Sender, string Subject, bool Unread, string Folder = "INBOX");
+    string Sender, string Subject, bool Unread, string Folder = "INBOX", string? RemoteId = null);
 
-internal sealed record MailPage(uint Validity, int Total, Letter[] Letters);
+internal sealed record MailPage(uint Validity, int Total, Letter[] Letters, string? NextCursor = null);
 internal sealed record MessageView(string Text, AttachmentInfo[] Attachments, bool Cacheable);
 
-internal sealed class ImapReader
+internal sealed class NetworkBudget
 {
-    private const int TextLimit = 1024 * 1024;
-    internal const int AttachmentLimit = 8 * 1024 * 1024;
-    private const int EncodedLimit = 12 * 1024 * 1024;
-
     // Manual reads and link validation share the scheduled checks' network budget.
     private readonly SemaphoreSlim global = new(InboxScheduler.MaxActive);
     private readonly Dictionary<string, SemaphoreSlim> providers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<Guid, SemaphoreSlim> accounts = new();
 
-    private async Task<T> SessionAsync<T>(Account account, string password,
-        Func<ImapClient, CancellationToken, Task<T>> read, CancellationToken cancellation)
+    public async Task<T> RunAsync<T>(Account account, Func<Task<T>> run, CancellationToken cancellation)
     {
         SemaphoreSlim individual, provider;
         var host = account.Host.TrimEnd('.');
@@ -47,12 +42,28 @@ internal sealed class ImapReader
                 await limit.WaitAsync(cancellation);
                 acquired++;
             }
-            return await ConnectAsync(account, password, read, cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            return await run();
         }
         finally
         {
             while (acquired > 0) limits[--acquired].Release();
         }
+    }
+}
+
+internal sealed class ImapReader
+{
+    private const int TextLimit = 1024 * 1024;
+    internal const int AttachmentLimit = 8 * 1024 * 1024;
+    private const int EncodedLimit = 12 * 1024 * 1024;
+    public NetworkBudget Budget { get; } = new();
+
+    private Task<T> SessionAsync<T>(Account account, string password,
+        Func<ImapClient, CancellationToken, Task<T>> read, CancellationToken cancellation)
+    {
+        if (account.Provider != null) throw new InvalidOperationException();
+        return Budget.RunAsync(account, () => ConnectAsync(account, password, read, cancellation), cancellation);
     }
 
     private static async Task<T> ConnectAsync<T>(Account account, string password,
