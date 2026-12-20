@@ -17,4 +17,5 @@ jobs:
       - run: dotnet publish lab/MultiMail.Lab -c Release -r linux-x64 -p:PublishAot=true --no-restore -o artifacts/linux-x64
       - run: ./artifacts/linux-x64/MultiMail.Lab --check
       - run: timeout 45s xvfb-run -a ./artifacts/linux-x64/MultiMail.Lab --check-ui
+      - run: sh tests/Inbox/run.sh
       - run: dotnet run -c Release --project tests/Scheduling -p:NuGetLockFilePath=obj/tests.lock.json
