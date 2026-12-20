@@ -10,18 +10,18 @@ using static MultiMail.Views;
 
 namespace MultiMail;
 
-internal sealed class MainWindow : Window
+internal sealed partial class MainWindow : Window
 {
     private readonly Accounts profile;
     private readonly ImapReader imap = new();
-    private readonly ComboBox account = new() { Width = 310, MaxDropDownHeight = 350 };
-    private readonly TextBox search = new() { Width = 215, PlaceholderText = "Buscar asunto o remitente", MaxLength = 100 };
-    private readonly CheckBox unread = new() { Content = "Sin leer" };
-    private readonly TextBlock status = Label("", 13);
-    private readonly TextBlock count = Label("", 13);
-    private readonly ListBox list = new() { ItemTemplate = new FuncDataTemplate<Letter>((m, _) => m == null ? null : MessageRow(m)) };
-    private readonly StackPanel reader = new() { Margin = new Thickness(22), Spacing = 14 };
-    private readonly Button remove, refresh, repair;
+    private readonly ComboBox account = new() { MaxDropDownHeight = 350, HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly TextBox search = SearchBox("Buscar asunto o remitente");
+    private readonly TextBlock status = Single("", 12, color: Muted);
+    private readonly TextBlock count = Single("", 12, color: Muted);
+    private readonly ListBox list = new() { Background = Brushes.Transparent, BorderThickness = default,
+        ItemTemplate = new FuncDataTemplate<Letter>((m, _) => m == null ? null : MessageRow(m)) };
+    private readonly StackPanel reader = new() { Margin = new Thickness(26), Spacing = 16 };
+    private readonly Button remove, refresh, repair, add;
     private readonly CancellationTokenSource closed = new();
     private readonly Dictionary<Guid, Letter[]> cache = new();
     private readonly Dictionary<Guid, string> states = new();
@@ -33,93 +33,89 @@ internal sealed class MainWindow : Window
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly InboxScheduler queue;
     private CancellationTokenSource? reading;
-    private Account? Selected => account.SelectedIndex > 0 && account.SelectedIndex <= profile.Items.Count
-        ? profile.Items[account.SelectedIndex - 1] : null;
+    private IReadOnlyList<Account>? samples;
+    private IReadOnlyList<Account> Items => samples ?? profile.Items;
+    private Account? InboxFilter => account.SelectedIndex > 0 && account.SelectedIndex <= Items.Count
+        ? Items[account.SelectedIndex - 1] : null;
+    private Account? inspected;
+    private Account? Selected => section == Section.Accounts ? inspected : InboxFilter;
     private int lastId;
     private bool managing;
 
-    public MainWindow(Accounts profile)
+    public MainWindow(Accounts profile, bool demo = false)
     {
         this.profile = profile;
-        Title = "MultiMail · Recibidos";
-        Width = 1120; Height = 720; MinWidth = 930; MinHeight = 510;
+        Title = demo ? "Bundle Mail · Demostración local" : "Bundle Mail";
+        Icon = AppIcon; Background = Surface;
+        Width = 1260; Height = 790; MinWidth = 900; MinHeight = 530;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        if (demo) LoadSamples();
         foreach (var a in profile.Items.Where(a => !a.Removing)) roster.Add(++lastId, a);
         queue = new InboxScheduler(roster.Select(e => new InboxAccount(e.Key, e.Value.Host)), TimeSpan.Zero);
-        remove = Button("Desvincular", () => _ = RemoveAsync());
-        refresh = Button("Actualizar", Refresh);
-        repair = Button("Cambiar clave", () => _ = LinkAsync(Selected));
-        var root = new DockPanel();
-        var name = Label("MultiMail", 23, true); name.Foreground = Brushes.White;
-        var mode = Label("RECIBIDOS    /    Solo lectura", 13); mode.Foreground = Brush.Parse("#BBDCD8");
-        var banner = new Border { Background = Brush.Parse("#11343D"), Padding = new Thickness(22, 16), Child = Row(name, mode) };
-        DockPanel.SetDock(banner, Dock.Top); root.Children.Add(banner);
-        var controls = Row(account, Button("Agregar cuenta", () => _ = LinkAsync()), refresh, repair, remove);
-        controls.Margin = new Thickness(14, 12);
-        var bar = new ScrollViewer { Content = controls, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
-            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
-        DockPanel.SetDock(bar, Dock.Top); root.Children.Add(bar);
-        var filters = Row(search, unread);
-        filters.Margin = new Thickness(14, 0, 14, 10);
-        DockPanel.SetDock(filters, Dock.Top); root.Children.Add(filters);
-        var footer = new DockPanel { Margin = new Thickness(18, 12) };
-        DockPanel.SetDock(count, Dock.Right); footer.Children.Add(count); footer.Children.Add(status);
-        DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("5*,6*") };
-        grid.Children.Add(list);
-        var detail = new ScrollViewer { Content = reader };
-        Grid.SetColumn(detail, 1); grid.Children.Add(detail); root.Children.Add(grid);
-        Content = root;
+        remove = ActionButton("Desvincular", ClosePath, () => _ = RemoveAsync());
+        refresh = ActionButton("Actualizar", RefreshPath, Refresh);
+        repair = ActionButton("Cambiar clave", LockPath, () => _ = LinkAsync(Selected));
+        add = ActionButton("Agregar cuenta", AddPath, () => _ = LinkAsync());
+        Content = BuildWorkspace();
         account.SelectionChanged += (_, _) => Reload();
         search.TextChanged += (_, _) => Reload();
-        unread.IsCheckedChanged += (_, _) => Reload();
         list.SelectionChanged += (_, _) => _ = ReadAsync(list.SelectedItem as Letter);
         timer.Tick += (_, _) => Dispatch();
-        Opened += (_, _) => { timer.Start(); Dispatch(); };
+        Opened += (_, _) => { if (samples == null) { timer.Start(); Dispatch(); } };
         Closed += (_, _) => { timer.Stop(); closed.Cancel(); };
         SetAccounts(null);
+        SwitchTo(demo ? Section.Accounts : Section.Inbox);
     }
 
     private void SetAccounts(Guid? selected)
     {
-        account.ItemsSource = profile.Items.Select(a => (a.Removing ? "Limpieza pendiente · " : "") + a.Display)
-            .Prepend($"Todas las cuentas ({profile.Items.Count})").ToArray();
-        account.SelectedIndex = profile.Items.ToList().FindIndex(a => a.Id == selected) + 1;
+        inspected = Items.FirstOrDefault(a => a.Id == inspected?.Id);
+        cards.Clear();
+        tiles.Children.Clear();
+        inspector.Children.Clear();
+        inspectorState = null;
+        account.ItemsSource = Items.Select(a => (a.Removing ? "Limpieza pendiente · " : "") + a.Display)
+            .Prepend($"Todas las cuentas ({Items.Count})").ToArray();
+        account.SelectedIndex = Items.ToList().FindIndex(a => a.Id == selected) + 1;
         Reload();
     }
 
     private static Control MessageRow(Letter m)
     {
-        var panel = new StackPanel { Spacing = 4, Margin = new Thickness(6, 4) };
-        foreach (var text in new[] { Label((m.Unread ? "●  " : "") + m.Sender, 14, m.Unread),
-            Label(m.Subject, 14, m.Unread), Label($"{m.Date.LocalDateTime:dd/MM HH:mm}   ·   {m.Account.User}", 12) })
-        {
-            text.TextWrapping = TextWrapping.NoWrap;
-            text.TextTrimming = TextTrimming.CharacterEllipsis;
-            panel.Children.Add(text);
-        }
-        return panel;
+        var who = Columns("*,Auto", Single(m.Sender, 14, m.Unread), Single($"{m.Date.LocalDateTime:dd/MM  HH:mm}", 12, color: Muted));
+        who.ColumnSpacing = 12;
+        var panel = new StackPanel { Spacing = 4, Children = { who, Single(m.Subject, 14, m.Unread),
+            Single(m.Account.User, 12, color: Muted) } };
+        var cover = Frame(Cover(m.Account), PanelFill, default, 6);
+        cover.Width = cover.Height = 40;
+        var row = Columns("9,40,*", Dot(m.Unread ? Lime : Brushes.Transparent), cover, panel);
+        row.ColumnSpacing = 10; row.Margin = new Thickness(0, 6, 4, 6);
+        return row;
     }
 
     private void Reload()
     {
-        var filter = Selected;
+        if (section == Section.Accounts) { Status(); return; }
+        var filter = InboxFilter;
         var query = search.Text?.Trim() ?? "";
         var rows = cache.Where(e => filter == null || e.Key == filter.Id).SelectMany(e => e.Value)
-            .Where(m => (unread.IsChecked != true || m.Unread) && (m.Subject.Contains(query, StringComparison.OrdinalIgnoreCase)
+            .Where(m => (section != Section.Unread || m.Unread) && (m.Subject.Contains(query, StringComparison.OrdinalIgnoreCase)
                 || m.Sender.Contains(query, StringComparison.OrdinalIgnoreCase)))
             .OrderByDescending(m => m.Date).ThenByDescending(m => m.Uid).ToList();
+        if (oldestFirst) rows.Reverse();
         var current = list.SelectedItem as Letter;
         if (current != null && !rows.Contains(current))
         {
             list.SelectedItem = null;
         }
-        if (current == null && reader.Children.Count == 0) _ = ReadAsync(null);
+        if (current == null && (reader.Children.Count == 0 || placeholderAccount != filter)) _ = ReadAsync(null);
         rebinding = true;
         try { list.ItemsSource = rows; list.SelectedItem = rows.Find(m => m == current); }
         finally { rebinding = false; }
+        emptyList.IsVisible = rows.Count == 0;
+        emptyList.Text = query.Length > 0 ? "Sin resultados para esta búsqueda" :
+            section == Section.Unread ? "No hay mensajes sin leer" : "Sin mensajes en Recibidos";
         count.Text = $"{rows.Count} mensajes";
-        remove.IsEnabled = filter != null;
-        repair.IsEnabled = refresh.IsEnabled = filter is { Removing: false } && !running.ContainsKey(filter.Id);
         Status();
     }
 
@@ -127,22 +123,23 @@ internal sealed class MainWindow : Window
 
     private void Status()
     {
-        if (Selected is { } a)
-            status.Text = a.Removing ? "Limpieza pendiente. Desvinculá de nuevo para reintentar." :
-                running.ContainsKey(a.Id) ? "Consultando Recibidos…" : states.GetValueOrDefault(a.Id, "En espera de la primera revisión.");
-        else
-            status.Text = profile.Items.Count == 0 ? "Agregá una cuenta IMAP para empezar." :
-                $"{cache.Count} cuentas con datos · {running.Count} en consulta · {paused.Count} en pausa · {delayed.Count} con demora · Elegí una cuenta para ver su estado.";
+        UpdateWorkspace();
+        status.Text = Selected is { } a ? AccountState(a) : Items.Count == 0 ? "Sin cuentas vinculadas" :
+            $"{cache.Count} cuentas con datos   ·   {running.Count} en consulta   ·   {paused.Count} en pausa   ·   {delayed.Count} con demora";
+        ToolTip.SetTip(status, status.Text);
     }
 
     private async Task LinkAsync(Account? current = null)
     {
-        if (managing) return;
+        if (managing || samples != null) return;
         managing = true;
         try
         {
             var dialog = new LinkWindow(profile, imap, current);
+            var previousItems = Items;
+            var filter = InboxFilter?.Id;
             await dialog.ShowDialog(this);
+            if (dialog.Added == null && previousItems == Items) return;
             if (dialog.Added is { } a)
             {
                 if (current != null)
@@ -160,46 +157,56 @@ internal sealed class MainWindow : Window
             }
             list.SelectedItem = null;
             reader.Children.Clear();
-            SetAccounts(dialog.Added?.Id ?? Selected?.Id);
+            SetAccounts(dialog.Added?.Id ?? filter);
+            if (dialog.Added != null) { search.Clear(); SwitchTo(Section.Inbox); }
         }
         finally { managing = false; }
     }
 
     private async Task RemoveAsync()
     {
-        if (managing || Selected is not { } a) return;
+        if (managing || samples != null || Selected is not { } a) return;
+        var filter = InboxFilter?.Id;
         managing = true;
         try
         {
-            var confirm = new Window { Title = "Desvincular cuenta", Width = 455, Height = 235,
+            var confirm = new Window { Title = "Desvincular cuenta", Icon = AppIcon, Background = Surface, Width = 455, Height = 235,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner };
-            confirm.Content = new StackPanel { Margin = new Thickness(22), Spacing = 14, Children =
+            confirm.Content = new ScrollViewer { Content = new StackPanel { Margin = new Thickness(22), Spacing = 14, Children =
             {
                 Label(a.Display, 16, true), Label("Se quitarán los datos locales y la clave del llavero. Los mensajes del servidor se conservarán."),
                 Row(Button("Cancelar", () => confirm.Close(false)), Button("Desvincular", () => confirm.Close(true)))
-            }};
+            }}};
             if (!await confirm.ShowDialog<bool>(this)) return;
             int id = roster.FirstOrDefault(e => e.Value.Id == a.Id).Key;
             queue.RemoveAccount(id); roster.Remove(id);
             running.GetValueOrDefault(a.Id)?.Cancel();
-            reading?.Cancel(); cache.Remove(a.Id); states.Remove(a.Id); paused.Remove(a.Id); delayed.Remove(a.Id);
+            if (list.SelectedItem is Letter letter && letter.Account.Id == a.Id) list.SelectedItem = null;
+            cache.Remove(a.Id); states.Remove(a.Id); paused.Remove(a.Id); delayed.Remove(a.Id);
             Reload();
             await profile.RemoveAsync(a, closed.Token);
-            reader.Children.Clear();
-            SetAccounts(null);
+            SetAccounts(filter);
+            SwitchTo(Section.Accounts);
         }
-        catch (Exception ex) { SetAccounts(a.Id); status.Text = "No se terminó de desvincular. " + Error(ex); }
+        catch (Exception ex) { SetAccounts(filter); status.Text = "No se terminó de desvincular. " + Error(ex); }
         finally { managing = false; }
     }
 
     private void Refresh()
     {
-        if (managing || Selected is not { Removing: false } a || running.ContainsKey(a.Id)) return;
+        if (managing || samples != null) return;
+        if (Selected == null)
+        {
+            if (section == Section.Accounts) return;
+            foreach (var key in roster.Keys) queue.RequestRefresh(key, clock.Elapsed);
+            Dispatch();
+            return;
+        }
+        if (Selected is not { Removing: false } a || running.ContainsKey(a.Id)) return;
         int id = roster.FirstOrDefault(e => e.Value.Id == a.Id).Key;
         if (id == 0) return;
-        paused.Remove(a.Id);
-        queue.RemoveAccount(id);
-        queue.AddAccount(new(id, a.Host), clock.Elapsed);
+        if (paused.Remove(a.Id)) queue.AddAccount(new(id, a.Host), clock.Elapsed);
+        else queue.RequestRefresh(id, clock.Elapsed);
         Dispatch();
     }
 
@@ -213,7 +220,6 @@ internal sealed class MainWindow : Window
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(closed.Token);
         running.Add(a.Id, stop);
-        if (Selected == a) repair.IsEnabled = refresh.IsEnabled = false;
         Status();
         Letter[]? batch = null;
         Exception? error = null;
@@ -237,7 +243,6 @@ internal sealed class MainWindow : Window
             states[a.Id] = $"Actualizada a las {DateTime.Now:HH:mm:ss} · Últimos 50 mensajes.";
             if (!changed || (Selected != null && Selected != a))
             {
-                if (Selected == a) repair.IsEnabled = refresh.IsEnabled = true;
                 Status();
                 return;
             }
@@ -252,22 +257,28 @@ internal sealed class MainWindow : Window
         Reload();
     }
 
+    private Account? placeholderAccount;
+
     private async Task ReadAsync(Letter? letter)
     {
         if (rebinding) return;
         reading?.Cancel(); reading = null;
+        readerScroll.Offset = default;
         reader.Children.Clear();
         if (letter == null)
         {
-            reader.Children.Add(Label(profile.Items.Count == 0 ? "Tu bandeja unificada" : "Seleccioná un mensaje", 22, true));
-            reader.Children.Add(Label("Se consultan los últimos 50 correos de cada cuenta. El texto se descarga al abrirlos, sin marcarlos como leídos."));
+            placeholderAccount = InboxFilter;
+            reader.Children.Add(ReaderPlaceholder());
             return;
         }
-        reader.Children.Add(Label(letter.Subject, 21, true));
-        reader.Children.Add(Label($"De: {letter.Sender}\nCuenta: {letter.Account.User}\n{letter.Date.LocalDateTime:g}"));
+        reader.Children.Add(Row(Glyph(MailPath, Lime), Tone(letter.Unread ? "SIN LEER" : "RECIBIDOS", Lime, 12, true)));
+        reader.Children.Add(Label(letter.Subject, 23, true));
+        reader.Children.Add(Frame(new StackPanel { Spacing = 6, Children = { Label(letter.Sender, 14, true),
+            Tone($"Para: {letter.Account.User}   ·   {letter.Date.LocalDateTime:g}", Muted) } }, PanelFill, new Thickness(14)));
         reader.Children.Add(new Separator());
         var text = new SelectableTextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 15, Text = "Abriendo mensaje…" };
         reader.Children.Add(text);
+        if (samples != null) { text.Text = SampleText(letter); return; }
         using var token = CancellationTokenSource.CreateLinkedTokenSource(closed.Token);
         reading = token;
         try
@@ -282,10 +293,33 @@ internal sealed class MainWindow : Window
 
     internal void CheckUi()
     {
-        if (profile.Items.Count != 0 || remove.IsEnabled || refresh.IsEnabled) throw new InvalidOperationException();
+        if (profile.Items.Count != 0 || remove.IsEnabled || refresh.IsEnabled || !welcome.IsVisible) throw new InvalidOperationException();
         var dialog = new LinkWindow(profile, imap);
         dialog.Show(this);
         dialog.Close();
-        Console.WriteLine("Interfaz de vinculación: correcta.");
+        LoadSamples();
+        SetAccounts(null);
+        SwitchTo(Section.Accounts);
+        if (tiles.Children.Count != 12 || Selected == null) throw new InvalidOperationException();
+        var first = tiles.Children[0];
+        Status();
+        if (tiles.Children[0] != first) throw new InvalidOperationException();
+        findAccount.Text = "estudio";
+        Status();
+        if (tiles.Children.Count != 1 || Selected != Items[1]) throw new InvalidOperationException();
+        SwitchTo(Section.Inbox);
+        if (Selected != null || list.ItemCount != 96) throw new InvalidOperationException();
+        SwitchTo(Section.Accounts);
+        OpenInbox(Items[1]);
+        if (Selected != Items[1] || list.ItemCount != 8) throw new InvalidOperationException();
+        account.SelectedIndex = 1;
+        SwitchTo(Section.Unread);
+        if (list.ItemCount == 0 || list.Items.Cast<Letter>().Any(m => !m.Unread || m.Account != Selected)) throw new InvalidOperationException();
+        list.SelectedIndex = 0;
+        if (reader.Children.Last() is not SelectableTextBlock) throw new InvalidOperationException();
+        search.Text = "sin coincidencia alguna";
+        Reload();
+        if (list.ItemCount != 0) throw new InvalidOperationException();
+        Console.WriteLine("Bundle Mail: inicio, vinculación, cuentas, filtros y lectura correctos.");
     }
 }

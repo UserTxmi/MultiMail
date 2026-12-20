@@ -10,7 +10,7 @@ public sealed class InboxTurn
 {
     internal InboxTurn(InboxAccount account, TimeSpan due) => (Account, Due) = (account, due);
     public InboxAccount Account { get; }
-    // Original grid slot, not the time capacity or Retry-After allowed dispatch.
+    // Periodic slot or manual request time, before capacity and Retry-After delays.
     public TimeSpan Due { get; }
 }
 
@@ -27,6 +27,7 @@ public sealed class InboxScheduler
     {
         public readonly InboxAccount Account = account;
         public Int128 NextSlot = firstSlot;
+        public Int128? Requested;
         public Int128 NotBefore;
     }
 
@@ -72,6 +73,14 @@ public sealed class InboxScheduler
     // its physical slots until its owner reports completion (including cancellation).
     public bool RemoveAccount(int accountId) => accounts.Remove(accountId);
 
+    // A manual refresh uses normal capacity and backoff without moving the periodic slots.
+    public void RequestRefresh(int accountId, TimeSpan now)
+    {
+        Observe(now);
+        if (accounts.TryGetValue(accountId, out var entry) && !active.ContainsKey(accountId) && now.Ticks < entry.NextSlot)
+            entry.Requested ??= now.Ticks;
+    }
+
     public bool TryTake(TimeSpan now, [NotNullWhen(true)] out InboxTurn? turn)
     {
         Observe(now);
@@ -86,7 +95,7 @@ public sealed class InboxScheduler
             if (active.ContainsKey(a.Id)) continue;
             if (entry.NotBefore > now.Ticks || providerNotBefore.GetValueOrDefault(a.Provider) > now.Ticks)
                 continue;
-            var due = entry.NextSlot;
+            var due = entry.Requested ?? entry.NextSlot;
             if (due > now.Ticks || (best is not null &&
                 (due > earliest || (due == earliest && a.Id >= best.Account.Id)))) continue;
 
@@ -124,7 +133,9 @@ public sealed class InboxScheduler
         active.Remove(a.Id);
         // Jump directly to the first original slot strictly after completion,
         // even after a long suspend or a delayed retry. No replay and no drift.
-        entry.NextSlot += ((now.Ticks - entry.NextSlot) / Period.Ticks + 1) * Period.Ticks;
+        entry.Requested = null;
+        if (entry.NextSlot <= now.Ticks)
+            entry.NextSlot += ((now.Ticks - entry.NextSlot) / Period.Ticks + 1) * Period.Ticks;
         entry.NotBefore = (Int128)now.Ticks + retryAfter.Ticks;
         if (providerWide && retryAfter > TimeSpan.Zero)
             providerNotBefore[a.Provider] = Int128.Max(providerNotBefore.GetValueOrDefault(a.Provider), entry.NotBefore);

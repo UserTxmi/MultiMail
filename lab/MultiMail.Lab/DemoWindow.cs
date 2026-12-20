@@ -26,7 +26,7 @@ internal sealed class DemoWindow : Window
     public DemoWindow(Sample sample)
     {
         this.sample = sample;
-        Title = "MultiMail · Demostración local";
+        Title = "Bundle Mail · Laboratorio local";
         Width = 1090; Height = 700; MinWidth = 915; MinHeight = 510;
         account.ItemsSource = Enumerable.Range(1, sample.Accounts).Select(Sample.Address).Prepend($"Todas las cuentas ({sample.Accounts})").ToArray();
         account.SelectedIndex = 0;
@@ -36,7 +36,7 @@ internal sealed class DemoWindow : Window
         var heading = new Border
         {
             Background = Brush.Parse("#11343D"), Padding = new Thickness(22, 15),
-            Child = Horizontal(22, Label("MultiMail", 22, true, Brushes.White),
+            Child = Horizontal(22, Label("Bundle Mail", 22, true, Brushes.White),
                 Label("DEMOSTRACIÓN   /   Datos ficticios · Sin conexión · Los cambios se descartan al cerrar", 14, false, Brushes.White))
         };
         DockPanel.SetDock(heading, Dock.Top);

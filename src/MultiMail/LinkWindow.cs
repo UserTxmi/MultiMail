@@ -7,10 +7,10 @@ namespace MultiMail;
 internal sealed class LinkWindow : Window
 {
     private readonly ComboBox provider = new() { ItemsSource = new[] { "Yahoo Mail", "Otro servidor IMAP" }, SelectedIndex = 0, Width = 225 };
-    private readonly TextBox user = new() { PlaceholderText = "Correo o usuario", MaxLength = 320 };
+    private readonly TextBox user = new() { PlaceholderText = "Correo o usuario", PlaceholderForeground = Muted, MaxLength = 320 };
     private readonly TextBox host = new() { Text = "imap.mail.yahoo.com", IsEnabled = false, Width = 300, MaxLength = 253 };
     private readonly TextBox port = new() { Text = "993", IsEnabled = false, Width = 76, MaxLength = 5 };
-    private readonly TextBox secret = new() { PasswordChar = '●', MaxLength = 1024, PlaceholderText = "Contraseña de aplicación" };
+    private readonly TextBox secret = new() { PasswordChar = '●', MaxLength = 1024, PlaceholderText = "Contraseña de aplicación", PlaceholderForeground = Muted };
     private readonly TextBlock info = Label("");
     private readonly Button link;
     private readonly Accounts accounts;
@@ -26,9 +26,11 @@ internal sealed class LinkWindow : Window
         this.imap = imap;
         this.current = current;
         Title = current == null ? "Vincular una cuenta" : "Actualizar contraseña de aplicación";
+        Icon = AppIcon;
+        Background = Surface;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Width = 475; Height = 550; MinWidth = 460; MinHeight = 460;
-        link = Button("Validar y guardar", () => _ = LinkAsync());
+        Width = 478; Height = 640; MinWidth = 460; MinHeight = 460;
+        link = ActionButton("Validar y guardar", LockPath, () => _ = LinkAsync(), true);
         provider.SelectionChanged += (_, _) =>
         {
             bool custom = provider.SelectedIndex == 1;
@@ -43,12 +45,17 @@ internal sealed class LinkWindow : Window
             user.Text = current.User; host.Text = current.Host; port.Text = current.Port.ToString();
             provider.IsEnabled = user.IsEnabled = host.IsEnabled = port.IsEnabled = false;
         }
-        Content = new ScrollViewer { Content = new StackPanel { Margin = new Thickness(24), Spacing = 12, Children =
+        var logo = Picture("carbon-logo-dark.png"); logo.Width = 145; logo.Height = 39;
+        logo.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left;
+        info.Foreground = Warning;
+        Content = new ScrollViewer { Background = Surface, Content = new StackPanel { Margin = new Thickness(28, 22), Spacing = 11, Children =
         {
-            Label(Title!, 22, true), provider, user,
-            Label("Servidor IMAP y puerto · TLS implícito"), Row(host, port), secret,
-            Label("Usá una contraseña de aplicación del proveedor. Se validará la conexión de solo lectura y se guardará la clave en el llavero de Linux. Verificá el servidor antes de continuar.", 13),
-            Label("Gmail y Outlook con OAuth aún no están disponibles.", 13),
+            logo, Label(Title!, 22, true), provider,
+            Label("Correo o usuario", 13, true), user,
+            Label("Servidor IMAP y puerto · TLS implícito", 13, true), Row(host, port),
+            Label("Contraseña de aplicación", 13, true), secret,
+            Frame(Tone("Verificá el servidor antes de continuar. La clave se guarda en el llavero de Linux después de validar el acceso de solo lectura.", Muted), PanelFill, new Thickness(12)),
+            Tone("Gmail y Outlook con OAuth aún no están disponibles.", Muted, 12),
             Row(link, Button("Cancelar", Close)), info
         }}};
         Closing += (_, e) => { if (operation != null) { e.Cancel = true; operation.Cancel(); } };

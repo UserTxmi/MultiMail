@@ -104,6 +104,23 @@ internal static class Program
         Finish(s, Take(s, S(720), 1), S(720));
     }
 
+    private static void ManualRefresh()
+    {
+        var s = new InboxScheduler([new(1, "p"), new(2, "p")], S(0));
+        Finish(s, Take(s, S(0), 1), S(0), S(45));
+        s.RequestRefresh(1, S(10));
+        s.RequestRefresh(2, S(10));
+        var early = Take(s, S(10), 2);
+        s.RequestRefresh(2, S(11));
+        Finish(s, early, S(12));
+        None(s, S(45) - Tick);
+        Finish(s, Take(s, S(45), 1), S(46));
+        None(s, S(120) - Tick);
+        Finish(s, Take(s, S(120), 2), S(121));
+        None(s, S(240) - Tick);
+        Take(s, S(240), 1);
+    }
+
     private static void Suspend()
     {
         var s = new InboxScheduler([new(1, "P"), new(2, "Q")], S(0));
@@ -178,6 +195,7 @@ internal static class Program
             ("global / provider / account capacity and fairness", FairCapacity),
             ("provider Retry-After and healthy-provider progress", ServerDelay),
             ("account-scoped Retry-After", PerAccountDelay),
+            ("manual refresh preserves backoff and staggered slots", ManualRefresh),
             ("long suspension and coalescing", Suspend),
             ("removal, re-addition, late completion", RevokeAndReadd),
             ("duplicate and foreign tickets", StaleAndForeign),

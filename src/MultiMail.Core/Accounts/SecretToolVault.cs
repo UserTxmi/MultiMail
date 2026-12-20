@@ -58,7 +58,8 @@ public sealed class SecretToolVault
                 CreateNoWindow = true
             };
             info.ArgumentList.Add(command);
-            if (command == "store") info.ArgumentList.Add("--label=MultiMail");
+            if (command == "store") info.ArgumentList.Add("--label=Bundle Mail");
+            // Existing profiles look up credentials by these stable attributes.
             info.ArgumentList.Add("application");
             info.ArgumentList.Add("MultiMail");
             info.ArgumentList.Add("account");

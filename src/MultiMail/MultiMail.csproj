@@ -1,10 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <AssemblyName>BundleMail</AssemblyName>
+    <RootNamespace>MultiMail</RootNamespace>
+    <Product>Bundle Mail</Product>
+    <Title>Bundle Mail</Title>
+    <ApplicationIcon>Assets/carbon-icon.ico</ApplicationIcon>
     <OptimizationPreference>Size</OptimizationPreference>
     <IlcGenerateStackTraceData>false</IlcGenerateStackTraceData>
   </PropertyGroup>
   <ItemGroup>
+    <AvaloniaResource Include="Assets/*.png;Assets/*.jpg" />
     <ProjectReference Include="../MultiMail.Core/MultiMail.Core.csproj" />
     <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />

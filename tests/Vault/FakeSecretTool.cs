@@ -8,7 +8,7 @@ internal static class FakeSecretTool
         var verb = args[0];
         var index = verb == "store" ? 2 : 1;
         if (verb is not ("store" or "lookup" or "clear") || args.Length != index + 4 ||
-            (verb == "store" && args[1] != "--label=MultiMail") ||
+            (verb == "store" && args[1] != "--label=Bundle Mail") ||
             args[index] != "application" || args[index + 1] != "MultiMail" ||
             args[index + 2] != "account" || !Guid.TryParseExact(args[index + 3], "D", out var id) ||
             id.ToString("D") != args[index + 3]) return 82;

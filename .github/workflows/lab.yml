@@ -1,4 +1,4 @@
-name: MultiMail Linux
+name: Bundle Mail · Linux
 on: [push, pull_request]
 permissions:
   contents: read
@@ -17,7 +17,7 @@ jobs:
       - run: sudo apt-get install -y --no-install-recommends gnome-keyring libsecret-tools dbus-daemon
       - run: dotnet restore src/MultiMail -r linux-x64 -p:PublishAot=true --locked-mode
       - run: dotnet publish src/MultiMail -c Release -r linux-x64 -p:PublishAot=true --no-restore -o artifacts/app
-      - run: timeout 45s xvfb-run -a ./artifacts/app/MultiMail --check-ui
+      - run: timeout 45s xvfb-run -a ./artifacts/app/BundleMail --check-ui
       - run: python3 -I -B -m unittest discover -v -s tests/ImapServer
       - run: dotnet publish tests/Connection -c Release -r linux-x64 -p:PublishAot=true -p:NuGetLockFilePath=obj/tests.lock.json -o artifacts/connection
       - run: python3 -I -B tests/Connection/run.py artifacts/connection/MultiMail.ConnectionTests
