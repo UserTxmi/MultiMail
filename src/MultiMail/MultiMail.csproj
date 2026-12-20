@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <IlcGenerateStackTraceData>false</IlcGenerateStackTraceData>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../MultiMail.Core/MultiMail.Core.csproj" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
+    <PackageReference Include="MailKit" Version="5.1.1" />
+  </ItemGroup>
+</Project>

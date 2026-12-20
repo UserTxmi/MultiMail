@@ -12,6 +12,10 @@ artifacts/
 .idea/
 .env*
 *credentials*.json
+accounts.json
+accounts.json.new
+instance.lock
+__pycache__/
 client_secret*.json
 **/appsettings.Local.json
 *.pem

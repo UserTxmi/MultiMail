@@ -1,6 +1,10 @@
 <Solution>
   <Project Path="src/MultiMail.Core/MultiMail.Core.csproj" />
+  <Project Path="src/MultiMail/MultiMail.csproj" />
   <Project Path="lab/MultiMail.Lab/MultiMail.Lab.csproj" />
   <Project Path="tests/Inbox/Inbox.Tests.csproj" />
+  <Project Path="tests/Connection/MultiMail.ConnectionTests.csproj" />
+  <Project Path="tests/Folders/Folders.csproj" />
   <Project Path="tests/Scheduling/Scheduling.csproj" />
+  <Project Path="tests/Vault/Vault.csproj" />
 </Solution>
