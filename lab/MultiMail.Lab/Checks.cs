@@ -12,6 +12,7 @@ internal static class Checks
 
     public static int Run()
     {
+        ImapChecks.Run();
         var all = new Filter(Folder.Inbox);
         using (var db = new Inbox(":memory:"))
         {
