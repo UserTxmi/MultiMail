@@ -22,6 +22,9 @@ jobs:
       - run: dotnet publish tests/Connection -c Release -r linux-x64 -p:PublishAot=true -p:NuGetLockFilePath=obj/tests.lock.json -o artifacts/connection
       - run: python3 -I -B tests/Connection/run.py artifacts/connection/MultiMail.ConnectionTests
       - run: dotnet run -c Release --project tests/Folders -p:NuGetLockFilePath=obj/tests.lock.json
+      - run: dotnet run -c Release --project tests/MailFolders -p:NuGetLockFilePath=obj/tests.lock.json
+      - run: dotnet run -c Release --project tests/MailCache -p:NuGetLockFilePath=obj/tests.lock.json
+      - run: dotnet run -c Release --project tests/MessageContent -p:NuGetLockFilePath=obj/tests.lock.json
       - run: dotnet run -c Release --project tests/Vault -p:VaultCoreAssembly="$PWD/src/MultiMail.Core/bin/Release/net10.0/MultiMail.Core.dll"
       - run: dotnet restore lab/MultiMail.Lab -r linux-x64 -p:PublishAot=true --locked-mode
       - run: dotnet publish lab/MultiMail.Lab -c Release -r linux-x64 -p:PublishAot=true --no-restore -o artifacts/linux-x64

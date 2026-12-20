@@ -5,6 +5,9 @@
   <Project Path="tests/Inbox/Inbox.Tests.csproj" />
   <Project Path="tests/Connection/MultiMail.ConnectionTests.csproj" />
   <Project Path="tests/Folders/Folders.csproj" />
+  <Project Path="tests/MailFolders/MailFolders.csproj" />
+  <Project Path="tests/MailCache/MailCache.csproj" />
+  <Project Path="tests/MessageContent/MessageContent.csproj" />
   <Project Path="tests/Scheduling/Scheduling.csproj" />
   <Project Path="tests/Vault/Vault.csproj" />
 </Solution>
