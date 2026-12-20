@@ -125,6 +125,13 @@ static async Task Imap(int port, bool untrusted, string directory)
     await Reject<InvalidDataException>(() => reader.ReadAsync(letter with { Validity = 41 }, password, ct));
     var body = await reader.ReadAsync(letter, saved, ct);
     Check(body.Contains("MultiMail test"), "Unexpected plain text");
+    var archived = letter with { Folder = "Archive" };
+    var archivedBody = await reader.ReadAsync(archived, saved, ct);
+    Check(archivedBody.Trim() == "Archived message 7.", "Cross-folder UID collision");
+    await Reject<MailKit.FolderNotFoundException>(() => reader.ReadAsync(archived with { Folder = "archive" }, saved, ct));
+    await Reject<InvalidDataException>(() => reader.ReadAsync(archived with { Validity = 43 }, saved, ct));
+    Check(await reader.ReadAsync(letter, saved, ct) == body, "Original inbox changed after reading another folder");
+    Console.WriteLine("PASS same UID and validity isolated by exact folder name");
     Check((await reader.RecentAsync(account, password, ct)).SequenceEqual(messages), "Changed flags");
     await reopened.RemoveAsync(restored, ct);
     await Reject<VaultException>(() => reopened.PasswordAsync(restored, ct));

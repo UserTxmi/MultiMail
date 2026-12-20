@@ -7,7 +7,7 @@ using MultiMail.Core.Scheduling;
 namespace MultiMail;
 
 internal sealed record Letter(Account Account, uint Validity, uint Uid, DateTimeOffset Date,
-    string Sender, string Subject, bool Unread);
+    string Sender, string Subject, bool Unread, string Folder = "INBOX");
 
 internal sealed class ImapReader
 {
@@ -20,8 +20,8 @@ internal sealed class ImapReader
     private readonly Dictionary<string, SemaphoreSlim> providers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<Guid, SemaphoreSlim> accounts = new();
 
-    private async Task<T> AccessAsync<T>(Account account, string password,
-        Func<IMailFolder, CancellationToken, Task<T>> read, CancellationToken cancellation)
+    private async Task<T> SessionAsync<T>(Account account, string password,
+        Func<ImapClient, CancellationToken, Task<T>> read, CancellationToken cancellation)
     {
         SemaphoreSlim individual, provider;
         var host = account.Host.TrimEnd('.');
@@ -50,7 +50,7 @@ internal sealed class ImapReader
     }
 
     private static async Task<T> ConnectAsync<T>(Account account, string password,
-        Func<IMailFolder, CancellationToken, Task<T>> read, CancellationToken cancellation)
+        Func<ImapClient, CancellationToken, Task<T>> read, CancellationToken cancellation)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(TimeSpan.FromSeconds(35));
@@ -58,14 +58,28 @@ internal sealed class ImapReader
         using var client = new ImapClient { Timeout = 20000 };
         await client.ConnectAsync(account.Host, account.Port, SecureSocketOptions.SslOnConnect, ct);
         await client.AuthenticateAsync(account.User, password, ct);
-        var folder = client.Inbox;
-        await folder.OpenAsync(FolderAccess.ReadOnly, ct);
-        if (folder.Access != FolderAccess.ReadOnly || folder.UidValidity == 0)
-            throw new InvalidDataException();
-        var result = await read(folder, ct);
+        var result = await read(client, ct);
         try { await client.DisconnectAsync(true, ct); }
         catch (IOException) { /* The completed read is still valid. */ }
         return result;
+    }
+
+    private Task<T> AccessAsync<T>(Account account, string password, string name,
+        Func<IMailFolder, CancellationToken, Task<T>> read, CancellationToken cancellation)
+    {
+        if (string.IsNullOrEmpty(name) || name.Any(char.IsControl)) throw new InvalidDataException();
+        return SessionAsync(account, password, async (client, ct) =>
+        {
+            var inbox = name.Equals("INBOX", StringComparison.OrdinalIgnoreCase);
+            var folder = inbox ? client.Inbox : await client.GetFolderAsync(name, ct);
+            if (!inbox && folder.FullName != name) throw new InvalidDataException();
+            await folder.OpenAsync(FolderAccess.ReadOnly, ct);
+            if (folder.Access != FolderAccess.ReadOnly || folder.UidValidity == 0) throw new InvalidDataException();
+            var validity = folder.UidValidity;
+            var result = await read(folder, ct);
+            if (folder.UidValidity != validity || (!inbox && folder.FullName != name)) throw new InvalidDataException();
+            return result;
+        }, cancellation);
     }
 
     private static string Line(string? text, string fallback)
@@ -75,7 +89,7 @@ internal sealed class ImapReader
     }
 
     public Task<Letter[]> RecentAsync(Account account, string password, CancellationToken ct) =>
-        AccessAsync(account, password, async (folder, token) =>
+        AccessAsync(account, password, "INBOX", async (folder, token) =>
         {
             var count = folder.Count;
             if (count == 0) return Array.Empty<Letter>();
@@ -92,7 +106,7 @@ internal sealed class ImapReader
         }, ct);
 
     public Task<string> ReadAsync(Letter letter, string password, CancellationToken ct) =>
-        AccessAsync(letter.Account, password, async (folder, token) =>
+        AccessAsync(letter.Account, password, letter.Folder, async (folder, token) =>
         {
             if (folder.UidValidity != letter.Validity) throw new InvalidDataException();
             var uid = new UniqueId(letter.Validity, letter.Uid);

@@ -89,8 +89,11 @@ class FixtureTest(unittest.TestCase):
         client = self.connection()
         client.login("reader@example.org", "demo-pass")
         self.assertEqual(client.list('""', '""'), ("OK", [b'(\\Noselect) "/" ""']))
-        for pattern in ("INBOX", "*", "%"):
-            self.assertEqual(client.list('""', pattern), ("OK", [b'(\\HasNoChildren) "/" "INBOX"']))
+        inbox = b'(\\HasNoChildren) "/" "INBOX"'
+        self.assertEqual(client.list('""', "INBOX"), ("OK", [inbox]))
+        for pattern in ("*", "%"):
+            self.assertEqual(client.list('""', pattern), ("OK", [inbox,
+                b'(\\HasNoChildren \\Archive) "/" "Archive"', b'(\\Noselect) "/" "Groups"']))
         self.assertEqual(client.select("INBOX", readonly=True), ("OK", [b"2"]))
         self.assertEqual(client.response("UIDVALIDITY")[1], [b"42"])
         self.assertEqual(client.response("UIDNEXT")[1], [b"8"])
@@ -112,6 +115,14 @@ class FixtureTest(unittest.TestCase):
         parsed = BytesParser(policy=policy.default).parsebytes(message)
         self.assertEqual(parsed["Subject"], "MultiMail test")
         self.assertEqual(parsed.get_body().get_payload(decode=True), b"MultiMail test\r\n")
+
+    def test_folder_specific_uid(self):
+        client = self.inbox()
+        self.assertEqual(client.select("Archive", readonly=True), ("OK", [b"54"]))
+        self.assertEqual(client.response("UIDVALIDITY")[1], [b"42"])
+        self.assertEqual(client.uid("FETCH", "7", "(BODY.PEEK[TEXT])")[1][0][1], b"Archived message 7.\r\n")
+        self.assertEqual(client.select("archive", readonly=True)[0], "NO")
+        self.assertEqual(client.select("Groups", readonly=True)[0], "NO")
 
     def test_uid_peek_sections_and_flags(self):
         client = self.inbox()

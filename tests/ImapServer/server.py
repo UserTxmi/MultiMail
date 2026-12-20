@@ -48,6 +48,9 @@ MAILBOX = (
     Message(1, b"Fixture welcome", b"Welcome to the MultiMail test inbox.\r\n", b"(\\Seen)"),
     Message(7, b"MultiMail test", b"MultiMail test\r\n", b"()"),
 )
+# Deliberately reuse both UID and UIDVALIDITY across different folders.
+ARCHIVE = tuple(Message(uid, b"Archive %d" % uid, b"Archived message %d.\r\n" % uid, b"()")
+                for uid in range(1, 108, 2))
 WRITES = {b"APPEND", b"STORE", b"COPY", b"MOVE", b"EXPUNGE", b"CREATE", b"DELETE",
           b"RENAME", b"SUBSCRIBE", b"UNSUBSCRIBE"}
 NUMBER = rb"(?:[1-9][0-9]{0,9}|\*)"
@@ -122,6 +125,7 @@ def session(reader, writer):
 
     send(b"* OK [CAPABILITY IMAP4rev1] MultiMail fixture ready")
     authenticated = selected = False
+    mailbox = MAILBOX
     while True:
         line = reader.readline(8193)
         if not line or len(line) > 8192 or not line.endswith(b"\r\n"):
@@ -173,32 +177,38 @@ def session(reader, writer):
             reference, pattern = values
             if not reference and not pattern:
                 send(b'* ' + command + b' (\\Noselect) "/" ""')
-            elif not reference and pattern.upper() in ("*", "%", "INBOX"):
-                send(b'* ' + command + b' (\\HasNoChildren) "/" "INBOX"')
+            elif not reference:
+                if pattern.upper() in ("*", "%", "INBOX"):
+                    send(b'* ' + command + b' (\\HasNoChildren) "/" "INBOX"')
+                if pattern in ("*", "%", "Archive"):
+                    send(b'* ' + command + b' (\\HasNoChildren \\Archive) "/" "Archive"')
+                if pattern in ("*", "%", "Groups"):
+                    send(b'* ' + command + b' (\\Noselect) "/" "Groups"')
             done(b"OK LIST completed")
         elif command in (b"EXAMINE", b"SELECT"):
             values = arguments(args)
-            if len(values) != 1 or values[0].upper() != "INBOX":
+            if len(values) != 1 or (values[0].upper() != "INBOX" and values[0] != "Archive"):
                 selected = False
                 done(b"NO No such mailbox")
                 continue
             selected = True
+            mailbox = ARCHIVE if values[0] == "Archive" else MAILBOX
             send(b"* FLAGS (\\Seen)")
             send(b"* OK [PERMANENTFLAGS ()] Read-only flags")
-            send(b"* %d EXISTS" % len(MAILBOX))
+            send(b"* %d EXISTS" % len(mailbox))
             send(b"* 0 RECENT")
             send(b"* OK [UIDVALIDITY %d] Stable UID namespace" % UIDVALIDITY)
-            send(b"* OK [UIDNEXT %d] Next UID" % (MAILBOX[-1].uid + 1))
-            done(b"OK [READ-ONLY] INBOX selected")
+            send(b"* OK [UIDNEXT %d] Next UID" % (mailbox[-1].uid + 1))
+            done(b"OK [READ-ONLY] Mailbox selected")
         elif command == b"FETCH" and selected:
             sequence, _, specs = args.partition(b" ")
             try:
-                ranges = requested_ranges(sequence, MAILBOX[-1].uid if uid_mode else len(MAILBOX))
+                ranges = requested_ranges(sequence, mailbox[-1].uid if uid_mode else len(mailbox))
                 items = fetch_items(specs, uid_mode)
             except ValueError:
                 done(b"BAD Invalid FETCH")
                 continue
-            for index, msg in enumerate(MAILBOX, 1):
+            for index, msg in enumerate(mailbox, 1):
                 number = msg.uid if uid_mode else index
                 if any(low <= number <= high for low, high in ranges):
                     data = b" ".join(fetch_field(x, msg) for x in items)
