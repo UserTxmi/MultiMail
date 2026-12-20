@@ -51,6 +51,29 @@ static async Task Profiles(string directory, IVault vault)
     Console.WriteLine("PASS restart, endpoint binding, exact secrets, duplicate protection and removal");
 }
 
+static void Personalization(string directory)
+{
+    var a = Account.Create("reader@example.org", "imap.example.org", 993);
+    var b = Account.Create("other@example.org", "imap.example.org", 993);
+    var p = new Preferences { View = Section.Unread, Filter = a.Id, Inspected = b.Id, TileWidth = 300,
+        OldestFirst = true, ByName = true };
+    p.Styles[a.Id] = new Appearance("Oficina", 11, true);
+    Check(p.Save(directory), "Save preferences");
+    var file = Path.Combine(directory, "preferences.json");
+    if (OperatingSystem.IsLinux()) Check(File.GetUnixFileMode(file) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "Private preferences");
+    Check(!File.ReadAllText(file).Contains(a.User), "Login in preferences");
+    var saved = Preferences.Load(directory, [a, b]);
+    Check(saved.View == Section.Unread && saved.Filter == a.Id && saved.Inspected == b.Id && saved.TileWidth == 300 &&
+        saved.OldestFirst && saved.ByName && saved.For(a) == p.For(a) && saved.For(b) == Appearance.Default(b.Id), "Restore preferences");
+    var removed = Preferences.Load(directory, [b]);
+    Check(removed.Filter == null && removed.Styles.Count == 0 && removed.Inspected == b.Id, "Stale preferences");
+    p.Styles[a.Id] = new Appearance("Bad", 12, false);
+    Check(p.Save(directory) && Preferences.Load(directory, [a]).Styles.Count == 0, "Invalid cover");
+    File.WriteAllText(file, "{invalid");
+    Check(Preferences.Load(directory, [a]).View == Section.Inbox, "Malformed preferences");
+    Console.WriteLine("PASS local aliases, covers, favorites, restored view, removal and invalid settings");
+}
+
 static async Task Interrupted(string directory)
 {
     var ct = CancellationToken.None;
@@ -119,6 +142,7 @@ try
     }
     else if (args.Length == 0)
     {
+        Personalization(directory.FullName);
         await Profiles(directory.FullName, new MemoryVault());
         await Interrupted(directory.FullName);
     }

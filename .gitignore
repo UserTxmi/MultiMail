@@ -14,6 +14,8 @@ artifacts/
 *credentials*.json
 accounts.json
 accounts.json.new
+preferences.json
+preferences.json.new
 instance.lock
 __pycache__/
 client_secret*.json

@@ -21,6 +21,8 @@ dotnet run -c Release --project src/MultiMail -p:NuGetLockFilePath=obj/dev.lock.
 
 En **Cuentas**, buscá por usuario o servidor y elegí el tamaño de las tarjetas con **S**, **M** o **L**. **Abrir Recibidos** filtra la bandeja por esa cuenta. Para volver a la bandeja unificada, elegí **Todas las cuentas**. En **Recibidos** y **Sin leer**, usá **Ctrl+F** para buscar por asunto o remitente y arrastrá el separador para ajustar el ancho del lector.
 
+En **Cuentas → Personalizar** podés cambiar la portada, asignar un alias local y marcar la cuenta para mostrarla primero. La aplicación recuerda la pestaña, la cuenta seleccionada, el orden y el tamaño de las tarjetas en `preferences.json`, dentro del perfil local. Los términos de búsqueda no se guardan. En la demostración los cambios se descartan al cerrar.
+
 ![Bandeja unificada y lector con mensajes ficticios](.github/images/recibidos.png)
 
 ## Conectar cuentas en Linux

@@ -34,8 +34,8 @@ internal static class Views
         return new Image { Source = image, Stretch = stretch };
     }
 
-    public static Image Cover(Account? a) => Picture($"cover{(a?.Id.ToByteArray()[0] ?? 0) % 12}.jpg", Stretch.UniformToFill);
-
+    public const string StarPath = "M12 2L15 9L22 9L16.5 14L18.5 21L12 17L5.5 21L7.5 14L2 9L9 9Z";
+    public const string EditPath = "M4 15L16 3L21 8L9 20L3 21Z M13 6L18 11";
     public const string InboxPath = "M3 14L6 5H18L21 14V20H3Z M3 14H8L10 17H14L16 14H21";
     public const string MailPath = "M3 5H21V19H3Z M3 6L12 13L21 6";
     public const string GridPath = "M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z";

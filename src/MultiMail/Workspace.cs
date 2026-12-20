@@ -9,7 +9,6 @@ namespace MultiMail;
 
 internal sealed partial class MainWindow
 {
-    private enum Section { Inbox, Unread, Accounts }
     private Section section;
     private readonly Button[] tabs = new Button[3];
     private readonly TextBlock[] totals = new TextBlock[3];
@@ -54,6 +53,8 @@ internal sealed partial class MainWindow
         var bar = new Border { Background = Bar, BorderBrush = Lime, BorderThickness = new Thickness(0, 0, 0, 2),
             Child = header, Padding = new Thickness(16, 0) };
 
+        sortLabel.Text = oldestFirst ? "Más antiguos" : "Más recientes";
+        orderLabel.Text = byName ? "Por nombre" : "Original";
         var sortMail = Button("", () => { oldestFirst = !oldestFirst; sortLabel.Text = oldestFirst ? "Más antiguos" : "Más recientes"; Reload(); });
         sortMail.Content = Row(Glyph(SortPath), sortLabel);
         mailTools = Columns("5*,4*,Auto", search, account, sortMail); mailTools.ColumnSpacing = 10;
@@ -179,8 +180,9 @@ internal sealed partial class MainWindow
     {
         if (section != Section.Accounts || Items.Count == 0) return;
         var query = findAccount.Text?.Trim() ?? "";
-        var visible = Items.Where(a => a.Display.Contains(query, StringComparison.OrdinalIgnoreCase));
-        if (byName) visible = visible.OrderBy(a => a.User, StringComparer.OrdinalIgnoreCase);
+        var visible = Items.Where(a => WithAlias(a, a.Display).Contains(query, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(a => preferences.For(a).Favorite);
+        if (byName) visible = visible.ThenBy(Caption, StringComparer.OrdinalIgnoreCase);
         var matches = visible.ToArray();
         if (inspected == null || !matches.Contains(inspected)) inspected = matches.FirstOrDefault();
         var buttons = new List<Button>(matches.Length);
@@ -225,9 +227,13 @@ internal sealed partial class MainWindow
             Tone(AccountState(current), problem ? Warning : Muted),
         }};
         inspector.Children.Add(cover);
-        inspector.Children.Add(Label(current.User, 17, true));
+        inspector.Children.Add(Label(Caption(current), 17, true));
+        if (preferences.For(current).Alias.Length > 0) inspector.Children.Add(Tone(current.User, Muted));
         inspector.Children.Add(Row(Dot(Lime), Label($"{unread} sin leer", 13), Tone($"·   {batch.Length} mensajes", Muted)));
         inspector.Children.Add(open);
+        var edit = ActionButton("Personalizar", EditPath, () => _ = CustomizeAsync(current));
+        edit.HorizontalAlignment = HorizontalAlignment.Stretch;
+        inspector.Children.Add(edit);
         inspector.Children.Add(Frame(info, PanelFill, new Thickness(14)));
         if (samples == null)
         {
@@ -253,13 +259,20 @@ internal sealed partial class MainWindow
         button.Padding = default; button.BorderThickness = default;
         var shade = new LinearGradientBrush { StartPoint = RelativePoint.TopLeft, EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
             GradientStops = { new(Color.Parse("#00091016"), 0.35), new(Color.Parse("#ED090F17"), 1) } };
-        var name = Single(a.User, 13, true); name.VerticalAlignment = VerticalAlignment.Bottom; name.Margin = new Thickness(11, 9);
+        var name = Single(Caption(a), 13, true); name.VerticalAlignment = VerticalAlignment.Bottom; name.Margin = new Thickness(11, 9);
         var dot = Dot(Lime);
         var unread = Label("", 12, true);
         var badge = Frame(Columns("Auto,Auto", new Border { Child = dot, Margin = new Thickness(0, 0, 6, 0) }, unread),
             Brush.Parse("#DC111821"), new Thickness(7, 3), 4);
         badge.HorizontalAlignment = HorizontalAlignment.Right; badge.VerticalAlignment = VerticalAlignment.Top; badge.Margin = new Thickness(8);
-        var frame = Frame(new Grid { Children = { Cover(a), new Border { Background = shade }, name, badge } }, Field, default);
+        var content = new Grid { Children = { Cover(a), new Border { Background = shade }, name, badge } };
+        if (preferences.For(a).Favorite)
+        {
+            var star = Frame(Glyph(StarPath, Lime, 15), Field, new Thickness(4));
+            star.HorizontalAlignment = HorizontalAlignment.Left; star.VerticalAlignment = VerticalAlignment.Top;
+            star.Margin = new Thickness(8); content.Children.Add(star);
+        }
+        var frame = Frame(content, Field, default);
         frame.BorderThickness = new Thickness(2); frame.BorderBrush = Selected == a ? Lime : Stroke;
         button.Content = frame;
         button.PointerEntered += (_, _) => frame.BorderBrush = Selected == a ? Lime : Muted;

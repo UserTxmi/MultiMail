@@ -48,11 +48,13 @@ internal sealed class Accounts : IDisposable
     private readonly string file;
     private readonly FileStream instance;
     private readonly IVault vault;
+    public string ProfileDirectory { get; }
     public IReadOnlyList<Account> Items { get; private set; }
 
     public Accounts(string directory, IVault vault)
     {
         this.vault = vault;
+        ProfileDirectory = directory;
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
         const UnixFileMode owner = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         Directory.CreateDirectory(directory, owner | UnixFileMode.UserExecute);

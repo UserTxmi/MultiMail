@@ -18,8 +18,7 @@ internal sealed partial class MainWindow : Window
     private readonly TextBox search = SearchBox("Buscar asunto o remitente");
     private readonly TextBlock status = Single("", 12, color: Muted);
     private readonly TextBlock count = Single("", 12, color: Muted);
-    private readonly ListBox list = new() { Background = Brushes.Transparent, BorderThickness = default,
-        ItemTemplate = new FuncDataTemplate<Letter>((m, _) => m == null ? null : MessageRow(m)) };
+    private readonly ListBox list = new() { Background = Brushes.Transparent, BorderThickness = default };
     private readonly StackPanel reader = new() { Margin = new Thickness(26), Spacing = 16 };
     private readonly Button remove, refresh, repair, add;
     private readonly CancellationTokenSource closed = new();
@@ -38,6 +37,7 @@ internal sealed partial class MainWindow : Window
     private Account? InboxFilter => account.SelectedIndex > 0 && account.SelectedIndex <= Items.Count
         ? Items[account.SelectedIndex - 1] : null;
     private Account? inspected;
+    private Preferences preferences;
     private Account? Selected => section == Section.Accounts ? inspected : InboxFilter;
     private int lastId;
     private bool managing;
@@ -50,6 +50,12 @@ internal sealed partial class MainWindow : Window
         Width = 1260; Height = 790; MinWidth = 900; MinHeight = 530;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         if (demo) LoadSamples();
+        preferences = Preferences.Load(profile.ProfileDirectory, Items);
+        inspected = Items.FirstOrDefault(a => a.Id == preferences.Inspected);
+        tileWidth = preferences.TileWidth;
+        oldestFirst = preferences.OldestFirst;
+        byName = preferences.ByName;
+        list.ItemTemplate = new FuncDataTemplate<Letter>((m, _) => m == null ? null : MessageRow(m));
         foreach (var a in profile.Items.Where(a => !a.Removing)) roster.Add(++lastId, a);
         queue = new InboxScheduler(roster.Select(e => new InboxAccount(e.Key, e.Value.Host)), TimeSpan.Zero);
         remove = ActionButton("Desvincular", ClosePath, () => _ = RemoveAsync());
@@ -62,10 +68,23 @@ internal sealed partial class MainWindow : Window
         list.SelectionChanged += (_, _) => _ = ReadAsync(list.SelectedItem as Letter);
         timer.Tick += (_, _) => Dispatch();
         Opened += (_, _) => { if (samples == null) { timer.Start(); Dispatch(); } };
+        Closing += (_, _) => SavePreferences();
         Closed += (_, _) => { timer.Stop(); closed.Cancel(); };
-        SetAccounts(null);
-        SwitchTo(demo ? Section.Accounts : Section.Inbox);
+        SetAccounts(preferences.Filter);
+        SwitchTo(demo ? Section.Accounts : preferences.View);
     }
+
+    private void SavePreferences()
+    {
+        if (samples != null) return;
+        preferences = (preferences with { View = section, Filter = InboxFilter?.Id, Inspected = inspected?.Id,
+            TileWidth = tileWidth, OldestFirst = oldestFirst, ByName = byName }).ForAccounts(Items);
+        if (!preferences.Save(profile.ProfileDirectory)) status.Text = "No se pudieron guardar las preferencias locales.";
+    }
+
+    private string Caption(Account a) => preferences.For(a).Alias is { Length: > 0 } name ? name : a.User;
+    private string WithAlias(Account a, string text) => preferences.For(a).Alias is { Length: > 0 } name ? $"{name} · {text}" : text;
+    private Image Cover(Account? a) => Picture($"cover{(a == null ? 0 : preferences.For(a).Cover)}.jpg", Stretch.UniformToFill);
 
     private void SetAccounts(Guid? selected)
     {
@@ -74,18 +93,18 @@ internal sealed partial class MainWindow : Window
         tiles.Children.Clear();
         inspector.Children.Clear();
         inspectorState = null;
-        account.ItemsSource = Items.Select(a => (a.Removing ? "Limpieza pendiente · " : "") + a.Display)
+        account.ItemsSource = Items.Select(a => (a.Removing ? "Limpieza pendiente · " : "") + WithAlias(a, a.Display))
             .Prepend($"Todas las cuentas ({Items.Count})").ToArray();
         account.SelectedIndex = Items.ToList().FindIndex(a => a.Id == selected) + 1;
         Reload();
     }
 
-    private static Control MessageRow(Letter m)
+    private Control MessageRow(Letter m)
     {
         var who = Columns("*,Auto", Single(m.Sender, 14, m.Unread), Single($"{m.Date.LocalDateTime:dd/MM  HH:mm}", 12, color: Muted));
         who.ColumnSpacing = 12;
         var panel = new StackPanel { Spacing = 4, Children = { who, Single(m.Subject, 14, m.Unread),
-            Single(m.Account.User, 12, color: Muted) } };
+            Single(WithAlias(m.Account, m.Account.User), 12, color: Muted) } };
         var cover = Frame(Cover(m.Account), PanelFill, default, 6);
         cover.Width = cover.Height = 40;
         var row = Columns("9,40,*", Dot(m.Unread ? Lime : Brushes.Transparent), cover, panel);
@@ -187,6 +206,7 @@ internal sealed partial class MainWindow : Window
             await profile.RemoveAsync(a, closed.Token);
             SetAccounts(filter);
             SwitchTo(Section.Accounts);
+            SavePreferences();
         }
         catch (Exception ex) { SetAccounts(filter); status.Text = "No se terminó de desvincular. " + Error(ex); }
         finally { managing = false; }
@@ -304,6 +324,14 @@ internal sealed partial class MainWindow : Window
         var first = tiles.Children[0];
         Status();
         if (tiles.Children[0] != first) throw new InvalidOperationException();
+        var editor = new AppearanceWindow(Items[1], preferences.For(Items[1]));
+        editor.Show(this); editor.Close();
+        ApplyAppearance(Items[1], new Appearance("Oficina", 8, true));
+        findAccount.Text = "oficina";
+        Status();
+        if (tiles.Children.Count != 1 || Selected != Items[1] || Caption(Items[1]) != "Oficina") throw new InvalidOperationException();
+        findAccount.Clear(); Status();
+        if (tiles.Children[0] != cards[Items[1]].Button) throw new InvalidOperationException();
         findAccount.Text = "estudio";
         Status();
         if (tiles.Children.Count != 1 || Selected != Items[1]) throw new InvalidOperationException();
