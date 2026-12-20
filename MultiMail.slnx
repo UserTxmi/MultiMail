@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/MultiMail.Core/MultiMail.Core.csproj" />
+  <Project Path="lab/MultiMail.Lab/MultiMail.Lab.csproj" />
+</Solution>
