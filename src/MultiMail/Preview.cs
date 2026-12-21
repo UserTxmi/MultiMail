@@ -69,6 +69,23 @@ internal sealed partial class MainWindow
         await ReadAsync(rows[^1]);
         if (reader.Children.Last() is not Avalonia.Controls.SelectableTextBlock { Text: "Copia sin conexión" })
             throw new InvalidOperationException("Cached body");
+        string notice = "Información:\nhttps://example.invalid/news <https://redirect.invalid/path?key=" + new string('x', 150) + ">";
+        await profile.Mail.SaveBodyAsync(rows[^1], notice, ct);
+        await ReadAsync(rows[^1]);
+        var body = (Avalonia.Controls.SelectableTextBlock)reader.Children.Last();
+        var toggle = (Avalonia.Controls.Button)reader.Children[^2];
+        void CheckCompact()
+        {
+            body.Measure(new Avalonia.Size(265, double.PositiveInfinity));
+            body.SelectAll();
+            if (body.SelectedText != notice[..notice.IndexOf('?')] + "…>") throw new InvalidOperationException("Compact links");
+        }
+        CheckCompact();
+        toggle.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        if (body.Text != notice) throw new InvalidOperationException("Expanded links");
+        toggle.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        CheckCompact();
+        Console.WriteLine("Bundle Mail: enlaces compactos, selección y texto completo sin conexión correctos.");
         Console.WriteLine("Bundle Mail: restauración local y búsqueda paginada correctas.");
     }
 }

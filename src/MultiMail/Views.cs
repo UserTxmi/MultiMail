@@ -133,6 +133,10 @@ internal static class Views
         OAuthException { RetryAfter: not null } => "El proveedor pidió esperar antes de volver a consultar.",
         OAuthException => "No se pudo completar el acceso. Revisá el navegador y la conexión.",
         HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests } => "El proveedor limitó temporalmente las consultas.",
+        Core.Gmail.GmailReadException { StatusCode: System.Net.HttpStatusCode.NotFound } => "Gmail no encontró el mensaje. Actualizá la bandeja.",
+        Core.Gmail.GmailReadException { StatusCode: System.Net.HttpStatusCode.Forbidden } => "Gmail rechazó la consulta (403). Revisá los permisos y los límites del servicio.",
+        // Only the sealed Gmail adapter's fixed, redacted diagnostics may reach the UI.
+        Core.Gmail.GmailReadException gmail => gmail.Message,
         HttpRequestException => "No se pudo consultar el correo. Revisá tu conexión y los permisos de la cuenta.",
         VaultException => "Verificá que el llavero de Linux esté desbloqueado y que estén instalados secret-tool y gdbus.",
         MailKit.Security.AuthenticationException => "El servidor rechazó el acceso. Verificá el usuario y la contraseña de aplicación.",

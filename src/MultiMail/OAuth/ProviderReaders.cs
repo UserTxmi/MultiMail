@@ -15,10 +15,10 @@ internal sealed class GoogleInbox(GmailReader reader) : ICloudReader
             h.Date, h.Sender, h.Subject, h.Unread, RemoteId: h.Id)).ToArray(), page.NextCursor);
     }
 
-    public async Task<(string Text, bool Html)> BodyAsync(string access, string id, CancellationToken ct)
+    public async Task<CloudContent> BodyAsync(string access, string id, CancellationToken ct)
     {
         var body = await reader.BodyAsync(access, id, ct);
-        return (body.Text, body.IsHtml);
+        return new(body.Text, body.IsHtml, body.Incomplete);
     }
 
     public void Dispose() => reader.Dispose();
@@ -36,10 +36,10 @@ internal sealed class MicrosoftInbox(GraphReader reader) : ICloudReader
             h.Date, h.Sender, h.Subject, h.Unread, RemoteId: h.Id)).ToArray(), page.NextCursor);
     }
 
-    public async Task<(string Text, bool Html)> BodyAsync(string access, string id, CancellationToken ct)
+    public async Task<CloudContent> BodyAsync(string access, string id, CancellationToken ct)
     {
         var body = await reader.BodyAsync(access, id, ct);
-        return (body.Text, body.IsHtml);
+        return new(body.Text, body.IsHtml);
     }
 
     public void Dispose() => reader.Dispose();

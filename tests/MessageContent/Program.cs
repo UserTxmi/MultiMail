@@ -69,6 +69,24 @@ internal static class Program
         Check(readable.Contains("Primero") && readable.Contains("después") && !readable.Contains("INTERNA"), "HTML incompleto");
     }
 
+    private static void ReadingView()
+    {
+        string query = new('b', 256);
+        string message = $"Aviso de diciembre\r\n\r\nMás información:\nhttps://site.invalid/notice <https://redirect.invalid/go?id={query}>\n🍋 Fin";
+        var parts = ReadingText.Format(message, "Aviso de diciembre");
+        Equal(2, parts.Count(p => p.Style == ReadingText.Style.Heading));
+        Equal("https://site.invalid/notice", parts.Single(p => p.Style == ReadingText.Style.Address).Text);
+        Equal("https://redirect.invalid/go…", parts.Single(p => p.Style == ReadingText.Style.Shortened).Text);
+        Equal(message.Replace("?id=" + query, "…"), string.Concat(parts.Select(p => p.Text)));
+        foreach (string literal in new[] { "<script>texto</script>", "https://user@site.invalid/" + query,
+            "Cuenta <test@example.org>", "http://", "javascript:alert(1)", "Texto con 2 < 3 y 🍋" })
+            Equal(literal, string.Concat(ReadingText.Format(literal, "Title").Select(p => p.Text)));
+        var many = string.Concat(Enumerable.Repeat("https://example.invalid/\n", 3000));
+        var bounded = ReadingText.Format(many, "Title");
+        Check(bounded.Count <= 258, "cantidad acotada de estilos");
+        Equal(many, string.Concat(bounded.Select(p => p.Text)));
+    }
+
     private static void BodiesOnly()
     {
         using var file = (TextPart)Parse("Content-Type: text/plain\r\nContent-Disposition: attachment; filename=nota.txt", "Contenido adjunto");
@@ -231,6 +249,7 @@ internal static class Program
     {
         foreach (var (name, run) in new (string, Action)[] {
             ("MIME y preferencia de texto", PlainAndPreference), ("HTML inerte y mal formado", HtmlAndMalformed),
+            ("vista de lectura, títulos y enlaces largos", ReadingView),
             ("exclusión de adjuntos", BodiesOnly), ("límites del cuerpo", BodyLimits), ("nombres portables", Names),
             ("metadatos BODYSTRUCTURE", Catalog) })
         {

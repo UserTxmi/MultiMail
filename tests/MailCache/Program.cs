@@ -206,6 +206,12 @@ internal static class Program
         Throws<ArgumentException>(()=>c.PutBody(h.Key,"prefix\0suffix"));
         Throws<ArgumentException>(()=>c.PutBody(h.Key,"invalid\uD800"));
         Check(c.GetBody(h.Key)=="a > b; a < b, Nombre <local+tag@example.test>","invalid replacements leave prior body");
+        const string text = "Info <https://redirect.invalid/go?id=abc&track=1>";
+        c.PutBody(h.Key, text);
+        foreach (var invalid in new[] { "<https://example.invalid/ onclick=x>", "<https://example.invalid/<b>>",
+            "<https://example.invalid/><img src='x'>", "<javascript:x>", "<https://example.invalid/\"x>" })
+            Throws<ArgumentException>(() => c.PutBody(h.Key, invalid));
+        Check(c.GetBody(h.Key)==text, "literal URL survives, markup still rejected");
     }
 
     private static void OpaqueIds(string path)

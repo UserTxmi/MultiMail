@@ -204,6 +204,7 @@ internal static class BrowserTests
                 "/gmail/v1/users/me/messages/001" when uri.Query.Contains("format=metadata") =>
                     """{"id":"001","internalDate":"1700000000000","labelIds":["UNREAD"],"payload":{"headers":[{"name":"Subject","value":"Test"}]}}""",
                 "/gmail/v1/users/me/messages/001" => """{"id":"001","payload":{"mimeType":"text/plain","body":{"data":"SGVsbG8","size":5}}}""",
+                "/gmail/v1/users/me/messages/002" => """{"id":"002","snippet":"Short preview","payload":{"mimeType":"text/plain","body":{"attachmentId":"skip"}}}""",
                 "/v1.0/me" => """{"mail":"mail@example.invalid"}""",
                 "/v1.0/me/mailFolders/inbox/messages" =>
                     """{"value":[{"id":"001","receivedDateTime":"2025-01-01T00:00:00Z","from":{"emailAddress":{"address":"from@example.invalid"}},"subject":"Test","isRead":false}]}""",
@@ -251,6 +252,11 @@ internal static class BrowserTests
                 Check(m is { RemoteId: "001", Subject: "Test", Unread: true } && m.Account == a);
                 var view = await profile.Cloud.ViewAsync(directory, budget, m, ct);
                 Check(view.Text.Trim() == "Hello" && auth.Requests.Count == 1);
+                if (service == Service.Google)
+                {
+                    var preview = await profile.Cloud.ViewAsync(directory, budget, m with { RemoteId = "002" }, ct);
+                    Check(preview is { Text: "Short preview", Incomplete: true, Cacheable: false });
+                }
                 await profile.Mail.StoreAsync(a, "INBOX", page, 0, ct);
                 await profile.Mail.SaveBodyAsync(m, view.Text, ct);
                 var secret = await vault.ReadAsync(a.Id, ct);
@@ -336,8 +342,8 @@ internal static class BrowserTests
             var letter = new Letter(account, 1, 0, DateTimeOffset.UnixEpoch, "Sender", "Inbox", true, RemoteId: cursor == null ? "001" : "1");
             return Task.FromResult(new MailPage(1, 1, [letter], cursor == null ? "next-test" : null));
         }
-        public Task<(string Text, bool Html)> BodyAsync(string access, string id, CancellationToken ct) =>
-            Task.FromResult(($"<p>{provider} {id}</p><img src='https://example.invalid/track'>", true));
+        public Task<CloudContent> BodyAsync(string access, string id, CancellationToken ct) =>
+            Task.FromResult(new CloudContent($"<p>{provider} {id}</p><img src='https://example.invalid/track'>", true));
         public void Dispose() { }
     }
 

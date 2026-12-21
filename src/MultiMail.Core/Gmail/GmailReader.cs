@@ -18,7 +18,7 @@ public sealed record CloudPage(IReadOnlyList<CloudHeader> Headers, string? NextC
     public override string ToString() => nameof(CloudPage);
 }
 
-public sealed record CloudBody(string Text, bool IsHtml)
+public sealed record CloudBody(string Text, bool IsHtml, bool Incomplete = false)
 {
     public override string ToString() => nameof(CloudBody);
 }
@@ -123,13 +123,26 @@ public sealed class GmailReader : IDisposable
     {
         ct.ThrowIfCancellationRequested();
         if (!ValidId(id)) throw InvalidInput(nameof(id));
-        return GetAsync("messages/" + Uri.EscapeDataString(id) + "?format=full&fields=id,payload",
+        return GetAsync("messages/" + Uri.EscapeDataString(id) + "?format=full&fields=id,payload,snippet",
             accessToken, FullLimit, (root, token) =>
             {
                 MatchId(root, id);
-                if (!root.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.Object)
-                    throw InvalidResponse();
-                return MimeBody.Read(payload, token);
+                CloudBody? preview = null;
+                if (root.TryGetProperty("snippet", out var snippet) && snippet.ValueKind == JsonValueKind.String &&
+                    snippet.GetString() is { Length: > 0 and <= 4096 } sample && !string.IsNullOrWhiteSpace(sample))
+                    preview = new CloudBody(WebUtility.HtmlDecode(sample), false, true);
+                try
+                {
+                    if (!root.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.Object)
+                        throw InvalidResponse();
+                    var body = MimeBody.Read(payload, token);
+                    return body.Incomplete && preview != null ? preview : body;
+                }
+                catch (Exception ex) when (preview != null && ex is GmailReadException or InvalidOperationException or KeyNotFoundException)
+                {
+                    // Only the separate, provider-supplied preview. Never render broken MIME or fetch attachments.
+                    return preview;
+                }
             }, ct);
     }
 
@@ -228,7 +241,8 @@ public sealed class GmailReader : IDisposable
 
             var headers = response.Content.Headers;
             long? declared = headers.ContentLength;
-            if (headers.ContentRange is not null || headers.ContentEncoding.Count != 0 || declared > limit)
+            if (declared > limit) throw TooLarge();
+            if (headers.ContentRange is not null || headers.ContentEncoding.Count != 0)
                 throw InvalidResponse();
             using Stream input = await response.Content.ReadAsStreamAsync(end).ConfigureAwait(false);
             using var bytes = new MemoryStream();
@@ -241,7 +255,8 @@ public sealed class GmailReader : IDisposable
                 int n = await input.ReadAsync(chunk.AsMemory(0, Math.Min(chunk.Length, available + 1)), end)
                     .ConfigureAwait(false);
                 if (n == 0) break;
-                if (n > available || (declared.HasValue && bytes.Length + n > declared.Value)) throw InvalidResponse();
+                if (n > available) throw TooLarge();
+                if (declared.HasValue && bytes.Length + n > declared.Value) throw InvalidResponse();
                 bytes.Write(chunk, 0, n);
             }
             if (declared.HasValue && declared.Value != bytes.Length) throw InvalidResponse();
@@ -262,10 +277,14 @@ public sealed class GmailReader : IDisposable
             throw new GmailReadException("La lectura de Gmail se interrumpió.");
         }
         catch (GmailReadException) { throw; }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
+        {
+            throw InvalidResponse();
+        }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             // Neither transport nor JSON/charset details are safe to include in errors or logs.
-            throw new GmailReadException("No se pudo leer la respuesta de Gmail.");
+            throw new GmailReadException("No se pudo completar la consulta a Gmail. Probá de nuevo en unos instantes.");
         }
         finally { if (acquired) slots.Release(); }
     }
@@ -312,5 +331,6 @@ public sealed class GmailReader : IDisposable
     }
 
     private static ArgumentException InvalidInput(string name) => new("Parámetro de lectura inválido.", name);
+    private static GmailReadException TooLarge() => new("La respuesta de Gmail supera el límite de tamaño de esta vista.");
     internal static GmailReadException InvalidResponse() => new("Gmail devolvió una respuesta incompleta o no válida.");
 }

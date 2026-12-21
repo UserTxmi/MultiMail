@@ -2,12 +2,17 @@ using MultiMail.MessageContent;
 
 namespace MultiMail.OAuth;
 
+internal readonly record struct CloudContent(string Text, bool Html, bool Incomplete = false)
+{
+    public override string ToString() => nameof(CloudContent);
+}
+
 // Provider adapters receive only a short-lived access token. The profile owns the session.
 internal interface ICloudReader : IDisposable
 {
     Task<string> AddressAsync(string access, CancellationToken ct);
     Task<MailPage> InboxAsync(Account account, string access, string? cursor, CancellationToken ct);
-    Task<(string Text, bool Html)> BodyAsync(string access, string id, CancellationToken ct);
+    Task<CloudContent> BodyAsync(string access, string id, CancellationToken ct);
 }
 
 internal interface ISessions
@@ -98,7 +103,8 @@ internal sealed class CloudMail(DesktopOAuth oauth, ISessions sessions, ICloudRe
         var result = await ReadAsync(directory, letter.Account, budget,
             (reader, access) => reader.BodyAsync(access, letter.RemoteId, ct), ct);
         var text = SafeContent.Preview(result.Text, result.Html);
-        return new(text.Length == 0 ? "Sin texto disponible." : text, [], text.Length != 0);
+        var incomplete = result.Incomplete || string.IsNullOrWhiteSpace(text);
+        return new(string.IsNullOrWhiteSpace(text) ? "Sin texto disponible." : text, [], !incomplete, incomplete);
     }
 
     public Task RemoveAsync(Account account, CancellationToken ct) => sessions.RemoveAsync(account, ct);

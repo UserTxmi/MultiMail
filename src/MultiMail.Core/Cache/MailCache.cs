@@ -315,12 +315,22 @@ public sealed class MailCache : IDisposable
         for (int i = 0; i < lastEnd; i++)
         {
             if (value[i] != '<' || !(char.IsAsciiLetter(value[i+1]) || value[i+1] is '/' or '!' or '?')) continue;
-            // A common plain-text spelling is "Name <local@example.test>", not an element.
+            // Plain-text mail often encloses an address or a URL in angle brackets.
             var end = value.IndexOf('>',i+1);
-            if (!SimpleAddress(value.AsSpan(i+1,end-i-1)))
+            var token = value.AsSpan(i+1,end-i-1);
+            if (!SimpleAddress(token) && !WebAddress(token))
                 throw new ArgumentException("Only plain text bodies can be cached.");
             i = end;
         }
+    }
+
+    private static bool WebAddress(ReadOnlySpan<char> token)
+    {
+        if (token.Length > 8192 || !(token.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+            token.StartsWith("http://", StringComparison.OrdinalIgnoreCase))) return false;
+        foreach (char c in token)
+            if (char.IsWhiteSpace(c) || char.IsControl(c) || c is '<' or '>' or '"' or '\'' or '\\' or '`') return false;
+        return Uri.TryCreate(token.ToString(), UriKind.Absolute, out var uri) && uri.Host.Length > 0 && uri.UserInfo.Length == 0;
     }
 
     private static bool SimpleAddress(ReadOnlySpan<char> token)

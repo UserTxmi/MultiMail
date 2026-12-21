@@ -1,10 +1,12 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using MultiMail.Core.Scheduling;
+using MultiMail.MessageContent;
 using MultiMail.OAuth;
 using System.Diagnostics;
 using static MultiMail.Views;
@@ -316,6 +318,46 @@ internal sealed partial class MainWindow : Window
 
     private Account? placeholderAccount;
 
+    private void DisplayBody(SelectableTextBlock text, string body, string subject)
+    {
+        var parts = ReadingText.Format(body, subject);
+        if (parts.All(p => p.Style == ReadingText.Style.Normal)) { text.Text = body; return; }
+
+        void Show(bool expanded)
+        {
+            text.ClearSelection();
+            text.Inlines!.Clear();
+            text.Text = null;
+            if (expanded) { text.Text = body; return; }
+            foreach (var part in parts)
+            {
+                var run = new Run(part.Text);
+                switch (part.Style)
+                {
+                    case ReadingText.Style.Heading:
+                        run.FontWeight = FontWeight.SemiBold; run.FontSize = 18; run.Foreground = Brushes.White;
+                        break;
+                    case ReadingText.Style.Address: run.Foreground = Lime; break;
+                    case ReadingText.Style.Shortened: run.Foreground = Muted; run.FontSize = 13; break;
+                }
+                text.Inlines.Add(run);
+            }
+        }
+        Show(false);
+        if (parts.Any(p => p.Style == ReadingText.Style.Shortened))
+        {
+            var toggle = new Button { Content = "Mostrar enlaces completos", FontSize = 13 };
+            bool expanded = false;
+            toggle.Click += (_, _) =>
+            {
+                expanded = !expanded;
+                Show(expanded);
+                toggle.Content = expanded ? "Volver a la vista de lectura" : "Mostrar enlaces completos";
+            };
+            reader.Children.Insert(reader.Children.IndexOf(text), toggle);
+        }
+    }
+
     private async Task ReadAsync(Letter? letter, bool online = false)
     {
         if (rebinding) return;
@@ -334,9 +376,11 @@ internal sealed partial class MainWindow : Window
         reader.Children.Add(Frame(new StackPanel { Spacing = 6, Children = { Label(letter.Sender, 14, true),
             Tone($"Para: {letter.Account.User}   ·   {letter.Date.LocalDateTime:g}", Muted) } }, PanelFill, new Thickness(14)));
         reader.Children.Add(new Separator());
-        var text = new SelectableTextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 15, Text = "Abriendo mensaje…" };
+        var text = new SelectableTextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 16, LineSpacing = 4,
+            Foreground = Brush.Parse("#DFE5EC"), Text = "Abriendo mensaje…" };
         reader.Children.Add(text);
-        if (samples != null) { text.Text = SampleText(letter); return; }
+        if (samples != null) { DisplayBody(text, SampleText(letter), letter.Subject); return; }
+        void Retry() => reader.Children.Add(Button("Reintentar lectura", () => _ = ReadAsync(letter, true)));
         using var token = CancellationTokenSource.CreateLinkedTokenSource(closed.Token);
         reading = token;
         try
@@ -349,7 +393,7 @@ internal sealed partial class MainWindow : Window
                 if (token.IsCancellationRequested) return;
                 if (cached != null)
                 {
-                    text.Text = cached;
+                    DisplayBody(text, cached, letter.Subject);
                     if (letter.Account.Provider == null)
                         reader.Children.Insert(4, Button("Consultar adjuntos en el servidor", () => _ = ReadAsync(letter, true)));
                     return;
@@ -364,7 +408,12 @@ internal sealed partial class MainWindow : Window
                 view = await Task.Run(() => imap.ViewAsync(letter, password, token.Token));
             }
             if (token.IsCancellationRequested) return;
-            text.Text = view.Text;
+            if (view.Incomplete)
+            {
+                reader.Children.Insert(4, Tone("Vista previa · No se pudo mostrar el mensaje completo.", Warning, 14, true));
+                Retry();
+            }
+            DisplayBody(text, view.Text, letter.Subject);
             foreach (var file in view.Attachments.Reverse()) reader.Children.Insert(4, DownloadButton(letter, file));
             if (view.Cacheable)
             {
@@ -373,7 +422,13 @@ internal sealed partial class MainWindow : Window
                 catch (Exception) when (!token.IsCancellationRequested) { cacheIssue = true; Status(); }
             }
         }
-        catch (Exception ex) { if (!token.IsCancellationRequested) text.Text = Error(ex); }
+        catch (Exception ex)
+        {
+            if (token.IsCancellationRequested) return;
+            text.Text = Error(ex);
+            if (ex is HttpRequestException or OperationCanceledException or IOException or OAuthException { Reason: OAuthError.Unavailable })
+                Retry();
+        }
         finally { if (reading == token) reading = null; }
     }
 

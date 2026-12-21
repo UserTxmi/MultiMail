@@ -24,6 +24,9 @@ internal static class Program
             ("escaped continuation, destination fixed", Continuation),
             ("empty inbox", EmptyPage),
             ("nested multipart prefers plaintext with charset", Plain),
+            ("folded MIME headers, tabs and empty alternative", FoldedHeaders),
+            ("malformed inline data does not mask an intact alternative", Alternative),
+            ("separate preview only for the requested message", Preview),
             ("HTML is inert data", Html),
             ("attachments, named containers and forwarded messages skipped", Attachments),
             ("external body is unavailable, never fetched", Unavailable),
@@ -221,6 +224,43 @@ internal static class Program
         var html = Leaf("text/html", "<p>html</p>"u8.ToArray());
         var text = await Body(Multi(html, Multi(latin)));
         Check(text == new CloudBody("Limón", false));
+    }
+
+    private static async Task FoldedHeaders()
+    {
+        var html = Leaf("text/html", "<p>Example</p>"u8.ToArray(), A(H("Content-Type", "text/html;\tcharset=utf-8")));
+        var payload = O(("mimeType", Q("multipart/alternative")),
+            ("headers", A(H("Content-Type", "multipart/alternative;\r\n\tboundary=fixture"))),
+            ("parts", A(Leaf("text/plain", " \r\n"u8.ToArray()), html)));
+        Check(await Body(payload) == new CloudBody("<p>Example</p>", true));
+        foreach (var value in new[] { "inline;\r\n filename=hidden.txt", "inline\r\nX-Forged: yes", "inline\nattachment" })
+        {
+            var hidden = Leaf("text/plain", "hidden"u8.ToArray(), A(H("Content-Disposition", value)));
+            Check(await Body(Multi(hidden, html)) == new CloudBody("<p>Example</p>", true));
+        }
+    }
+
+    private static async Task Alternative()
+    {
+        var broken = O(("mimeType", Q("text/plain")), ("body", O(("size", "3"), ("data", Q("bad!")))));
+        var html = Leaf("text/html", "<b>Example</b>"u8.ToArray());
+        foreach (var parts in new[] { A(broken, html), A(html, broken) })
+            Check(await Body(O(("mimeType", Q("multipart/alternative")), ("parts", parts))) == new CloudBody("<b>Example</b>", true));
+        await Throws<GmailReadException>(() => Body(Multi(broken)));
+    }
+
+    private static async Task Preview()
+    {
+        string Message(string id, string part) => O(("id", Q(id)), ("payload", part), ("snippet", Q("Sample &amp; preview")));
+        string part = O(("mimeType", Q("text/html")), ("body", O(("size", "3"), ("data", Q("bad!")))));
+        var h = Respond(_ => Json(Message("fixture", part)));
+        using var r = new GmailReader(h);
+        Check(await r.BodyAsync(Alpha, "fixture", default) == new CloudBody("Sample & preview", false, true));
+        Check(h.Calls.Single().Uri.Query.Contains("snippet"));
+        using var other = new GmailReader(Respond(_ => Json(Message("other", part))));
+        await Throws<GmailReadException>(() => other.BodyAsync(Alpha, "fixture", default));
+        using var complete = new GmailReader(Respond(_ => Json(Message("fixture", Leaf("text/plain", "Full message"u8.ToArray())))));
+        Check(await complete.BodyAsync(Alpha, "fixture", default) == new CloudBody("Full message", false));
     }
 
     private static async Task Html()

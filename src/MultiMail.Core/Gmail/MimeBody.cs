@@ -7,17 +7,21 @@ namespace MultiMail.Core.Gmail;
 internal static class MimeBody
 {
     private const int MaxParts = 256, MaxDepth = 12, MaxTextBytes = 512 * 1024;
-    private static readonly CloudBody Unavailable = new("El cuerpo del mensaje no está disponible.", false);
+    private static readonly CloudBody Unavailable = new("El cuerpo del mensaje no está disponible.", false, true);
 
     public static CloudBody Read(JsonElement root, CancellationToken ct)
     {
         // Only parsed inline text is eligible. Never resolve attachment IDs or interpret HTML.
         CloudBody? html = null;
         int remaining = MaxParts;
-        return Visit(root, 0, ref remaining, ref html, ct) ?? html ?? Unavailable;
+        bool invalidData = false;
+        var result = Visit(root, 0, ref remaining, ref html, ref invalidData, ct) ?? html;
+        if (result == null && invalidData) throw GmailReader.InvalidResponse();
+        return result ?? Unavailable;
     }
 
-    private static CloudBody? Visit(JsonElement part, int depth, ref int remaining, ref CloudBody? html, CancellationToken ct)
+    private static CloudBody? Visit(JsonElement part, int depth, ref int remaining, ref CloudBody? html,
+        ref bool invalidData, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (--remaining < 0 || depth > MaxDepth || part.ValueKind != JsonValueKind.Object)
@@ -37,7 +41,7 @@ internal static class MimeBody
                 throw GmailReader.InvalidResponse();
             foreach (var child in children.EnumerateArray())
             {
-                var plain = Visit(child, depth + 1, ref remaining, ref html, ct);
+                var plain = Visit(child, depth + 1, ref remaining, ref html, ref invalidData, ct);
                 if (plain is not null) return plain;
             }
             return null;
@@ -47,12 +51,18 @@ internal static class MimeBody
             return null;
         if (!hasBody) return null;
         if (!body.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.String) return null;
-        if (!body.TryGetProperty("size", out var sz) || !sz.TryGetInt32(out int size) || size < 0)
-            throw GmailReader.InvalidResponse();
+        if (!body.TryGetProperty("size", out var sz) || sz.ValueKind != JsonValueKind.Number ||
+            !sz.TryGetInt32(out int size) || size < 0)
+        {
+            invalidData = true;
+            return null;
+        }
         if (size > MaxTextBytes) return null; // Never present an incomplete prefix as the body.
-        byte[] bytes = Decode(data.GetString()!, size);
+        byte[] bytes;
+        try { bytes = Decode(data.GetString()!, size); }
+        catch (GmailReadException) { invalidData = true; return null; }
         string? text = Text(bytes, charset);
-        if (text is null) return null;
+        if (string.IsNullOrWhiteSpace(text)) return null;
         var chosen = new CloudBody(text, isHtml);
         if (!isHtml) return chosen;
         html = chosen;
@@ -73,16 +83,14 @@ internal static class MimeBody
             string name = GmailReader.Field(header, "name", 256);
             if (name.Equals("Content-Disposition", StringComparison.OrdinalIgnoreCase))
             {
-                string value = GmailReader.Field(header, "value", 8192);
-                if (sawDisposition || !ContentDispositionHeaderValue.TryParse(value, out var disp) ||
+                if (sawDisposition || !ContentDispositionHeaderValue.TryParse(Unfold(header), out var disp) ||
                     !disp.DispositionType.Equals("inline", StringComparison.OrdinalIgnoreCase) ||
                     disp.Parameters.Any(IsName)) return false;
                 sawDisposition = true;
             }
             else if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
             {
-                string value = GmailReader.Field(header, "value", 8192);
-                if (sawType || !MediaTypeHeaderValue.TryParse(value, out var type) ||
+                if (sawType || !MediaTypeHeaderValue.TryParse(Unfold(header), out var type) ||
                     !string.Equals(mime, type.MediaType, StringComparison.OrdinalIgnoreCase) ||
                     type.Parameters.Any(IsName)) return false;
                 if (type.Parameters.Count(p => p.Name.Equals("charset", StringComparison.OrdinalIgnoreCase)) > 1)
@@ -92,6 +100,15 @@ internal static class MimeBody
             }
         }
         return true;
+    }
+
+    // Only MIME field bodies allow folding. Never join a second, independent header.
+    private static string? Unfold(JsonElement header)
+    {
+        if (!header.TryGetProperty("value", out var field) || field.ValueKind != JsonValueKind.String ||
+            field.GetString() is not { Length: > 0 and <= 8192 } value) return null;
+        value = value.Replace("\r\n\t", " ").Replace("\r\n ", " ").Replace('\t', ' ');
+        return GmailReader.Clean(value, 8192, false) ? value : null;
     }
 
     private static bool IsName(NameValueHeaderValue item) =>

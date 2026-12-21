@@ -14,7 +14,7 @@ internal sealed record Letter(Account Account, uint Validity, uint Uid, DateTime
     string Sender, string Subject, bool Unread, string Folder = "INBOX", string? RemoteId = null);
 
 internal sealed record MailPage(uint Validity, int Total, Letter[] Letters, string? NextCursor = null);
-internal sealed record MessageView(string Text, AttachmentInfo[] Attachments, bool Cacheable);
+internal sealed record MessageView(string Text, AttachmentInfo[] Attachments, bool Cacheable, bool Incomplete = false);
 
 internal sealed class NetworkBudget(TimeProvider? time = null)
 {
