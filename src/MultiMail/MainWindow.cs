@@ -78,8 +78,9 @@ internal sealed partial class MainWindow : Window
         Opened += (_, _) => { if (samples == null) { _ = RestoreMailAsync(); timer.Start(); Dispatch(); } };
         Closing += (_, _) => SavePreferences();
         Closed += (_, _) => { timer.Stop(); closed.Cancel(); };
+        section = demo ? Section.Accounts : preferences.View;
         SetAccounts(preferences.Filter);
-        SwitchTo(demo ? Section.Accounts : preferences.View);
+        SwitchTo(section);
     }
 
     private void SavePreferences()
@@ -92,13 +93,27 @@ internal sealed partial class MainWindow : Window
 
     private string Caption(Account a) => preferences.For(a).Alias is { Length: > 0 } name ? name : a.User;
     private string WithAlias(Account a, string text) => preferences.For(a).Alias is { Length: > 0 } name ? $"{name} · {text}" : text;
-    private Image Cover(Account? a) => Picture($"cover{(a == null ? 0 : preferences.For(a).Cover)}.jpg", Stretch.UniformToFill);
+    private Image Cover(Account? a, bool thumbnail = false)
+    {
+        string name = $"cover{(a == null ? 0 : preferences.For(a).Cover)}.jpg";
+        return thumbnail ? new CoverThumbnail(name) : Picture(name, Stretch.UniformToFill);
+    }
 
     private void SetAccounts(Guid? selected)
     {
+        // A roster or appearance update invalidates the sorted/filter projection.
+        galleryKey = null;
+        galleryMatches = [];
         inspected = Items.FirstOrDefault(a => a.Id == inspected?.Id);
-        cards.Clear();
-        tiles.Children.Clear();
+        Array.Clear(coverUses);
+        foreach (var a in Items) coverUses[preferences.For(a).Cover]++;
+        var present = Items.ToHashSet();
+        foreach (var a in cards.Keys.Where(a => !present.Contains(a) || cards[a].Style != preferences.For(a)).ToArray())
+        {
+            tiles.Children.Remove(cards[a].Button);
+            cards.Remove(a);
+        }
+        foreach (var card in cards.Values) card.Cover.SharedTile = coverUses[card.Style.Cover] > 1;
         inspector.Children.Clear();
         inspectorState = null;
         account.ItemsSource = Items.Select(a => (a.Removing ? "Limpieza pendiente · " : "") + WithAlias(a, a.Display))
@@ -113,7 +128,7 @@ internal sealed partial class MainWindow : Window
         who.ColumnSpacing = 12;
         var panel = new StackPanel { Spacing = 4, Children = { who, Single(m.Subject, 14, m.Unread),
             Single(WithAlias(m.Account, m.Account.User), 12, color: Muted) } };
-        var cover = Frame(Cover(m.Account), PanelFill, default, 6);
+        var cover = Frame(Cover(m.Account, thumbnail: true), PanelFill, default, 6);
         cover.Width = cover.Height = 40;
         var row = Columns("9,40,*", Dot(m.Unread ? Lime : Brushes.Transparent), cover, panel);
         row.ColumnSpacing = 10; row.Margin = new Thickness(0, 6, 4, 6);
@@ -149,10 +164,13 @@ internal sealed partial class MainWindow : Window
         {
             list.SelectedItem = null;
         }
-        if (current == null && (reader.Children.Count == 0 || placeholderAccount != filter)) _ = ReadAsync(null);
-        rebinding = true;
-        try { list.ItemsSource = rows; list.SelectedItem = rows.Find(m => m == current); }
-        finally { rebinding = false; }
+        if (Items.Count != 0 && current == null && (reader.Children.Count == 0 || placeholderAccount != filter)) _ = ReadAsync(null);
+        if (list.ItemsSource is not List<Letter> shown || !rows.SequenceEqual(shown))
+        {
+            rebinding = true;
+            try { list.ItemsSource = rows; list.SelectedItem = rows.Find(m => m == current); }
+            finally { rebinding = false; }
+        }
         emptyList.IsVisible = rows.Count == 0;
         emptyList.Text = query.Length > 0 ? "Sin resultados para esta búsqueda" :
             section == Section.Unread ? "No hay mensajes sin leer" : "Sin mensajes en esta vista";
@@ -368,7 +386,7 @@ internal sealed partial class MainWindow : Window
         if (letter == null)
         {
             placeholderAccount = InboxFilter;
-            reader.Children.Add(ReaderPlaceholder());
+            if (Items.Count != 0 && section != Section.Accounts) reader.Children.Add(ReaderPlaceholder());
             return;
         }
         reader.Children.Add(Row(Glyph(MailPath, Lime), Tone(letter.Unread ? "SIN LEER" : "LEÍDO", Lime, 12, true)));
@@ -434,7 +452,10 @@ internal sealed partial class MainWindow : Window
 
     internal void CheckUi()
     {
-        if (profile.Items.Count != 0 || remove.IsEnabled || refresh.IsEnabled || !welcome.IsVisible) throw new InvalidOperationException();
+        if (profile.Items.Count != 0 || remove.IsEnabled || refresh.IsEnabled || !welcome.IsVisible ||
+            welcome.Content == null || inbox.Content != null || gallery.Content != null ||
+            mailTools != null || accountTools != null || reader.Children.Count != 0)
+            throw new InvalidOperationException("Empty startup constructed a hidden view.");
         var dialog = new LinkWindow(profile, imap);
         dialog.Show(this);
         dialog.CheckProviders();
@@ -470,6 +491,7 @@ internal sealed partial class MainWindow : Window
         search.Text = "sin coincidencia alguna";
         Reload();
         if (list.ItemCount != 0) throw new InvalidOperationException();
+        CheckWorkspaceReuse();
         Console.WriteLine("Bundle Mail: inicio, vinculación, cuentas, filtros y lectura correctos.");
     }
 }

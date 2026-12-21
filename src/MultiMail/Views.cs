@@ -16,7 +16,9 @@ internal static class Views
         Surface = Brush.Parse("#1C2026"), Bar = Brush.Parse("#171B21"), PanelFill = Brush.Parse("#252B33"),
         Stroke = Brush.Parse("#363D46"), Field = Brush.Parse("#11151B"), Warning = Brush.Parse("#FFC18F");
 
-    private static readonly Dictionary<string, Bitmap> Images = new();
+    // Controls own the live bitmaps. A shared cache must not pin full-size art
+    // after the last reader, gallery card or appearance dialog has released it.
+    private static readonly Dictionary<(string Name, int Width), WeakReference<Bitmap>> Images = new();
     private static Stream Resource(string name) => AssetLoader.Open(new Uri($"avares://BundleMail/Assets/{name}"));
     public static WindowIcon AppIcon { get; } = LoadIcon();
     private static WindowIcon LoadIcon()
@@ -25,14 +27,78 @@ internal static class Views
         return new WindowIcon(stream);
     }
 
-    public static Image Picture(string name, Stretch stretch = Stretch.Uniform)
+    private static Bitmap Artwork(string name, int decodeWidth = 0)
     {
-        if (!Images.TryGetValue(name, out var image))
+        var key = (name, decodeWidth);
+        if (Images.TryGetValue(key, out var cached) && cached.TryGetTarget(out var bitmap)) return bitmap;
+        using var stream = Resource(name);
+        bitmap = decodeWidth == 0 ? new Bitmap(stream)
+            : Bitmap.DecodeToWidth(stream, decodeWidth, BitmapInterpolationMode.HighQuality);
+        Images[key] = new(bitmap);
+        return bitmap;
+    }
+
+    public static Image Picture(string name, Stretch stretch = Stretch.Uniform) =>
+        new() { Source = Artwork(name), Stretch = stretch };
+
+    // Only used in cells with an externally assigned size. The full image is
+    // still available for large tiles and HiDPI; never upscale a thumbnail.
+    public sealed class CoverThumbnail : Image
+    {
+        private static readonly Size CoverAspect = new(20, 11);
+        private readonly string name;
+        private int tier = -1;
+        private TopLevel? root;
+        private bool sharedTile;
+        public bool SharedTile
         {
-            using var stream = Resource(name);
-            Images[name] = image = new Bitmap(stream);
+            get => sharedTile;
+            set { if (sharedTile != value) { sharedTile = value; InvalidateArrange(); } }
         }
-        return new Image { Source = image, Stretch = stretch };
+
+        public CoverThumbnail(string name)
+        {
+            this.name = name;
+            Stretch = Stretch.UniformToFill;
+        }
+
+        protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+        {
+            base.OnAttachedToVisualTree(e);
+            root = TopLevel.GetTopLevel(this);
+            if (root != null) root.ScalingChanged += ScalingChanged;
+            InvalidateArrange();
+        }
+
+        private void ScalingChanged(object? sender, EventArgs e) => InvalidateArrange();
+
+        protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+        {
+            if (root != null) root.ScalingChanged -= ScalingChanged;
+            root = null;
+            // A filtered card or recycled row must not hold decoded artwork.
+            Source = null;
+            tier = -1;
+            base.OnDetachedFromVisualTree(e);
+        }
+
+        protected override Size MeasureOverride(Size available) =>
+            Stretch.UniformToFill.CalculateSize(available, CoverAspect);
+
+        protected override Size ArrangeOverride(Size finalSize)
+        {
+            var size = Stretch.UniformToFill.CalculateSize(finalSize, CoverAspect);
+            double pixels = size.Width * (TopLevel.GetTopLevel(this)?.RenderScaling ?? 1);
+            // For a one-off large card the original JPEG can stay lazy. Reuse
+            // a smaller decoded surface when several cards share that design.
+            int width = pixels <= 80 ? 80 : pixels <= 160 ? 160 : SharedTile && pixels <= 320 ? 320 : 0;
+            if (tier != width)
+            {
+                Source = Artwork(name, width);
+                tier = width;
+            }
+            return size;
+        }
     }
 
     public const string StarPath = "M12 2L15 9L22 9L16.5 14L18.5 21L12 17L5.5 21L7.5 14L2 9L9 9Z";
@@ -48,7 +114,7 @@ internal static class Views
     public const string SortPath = "M3 5H15 M3 11H12 M3 17H8 M18 7V20 M14 16L18 20L22 16";
     public const string ClosePath = "M5 5L19 19 M5 19L19 5";
 
-    public static Control Glyph(string path, IBrush? color = null, int size = 18) => new Viewbox
+    public static Viewbox Glyph(string path, IBrush? color = null, int size = 18) => new()
     {
         Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center,
         Child = new Avalonia.Controls.Shapes.Path { Width = 24, Height = 24, Data = Geometry.Parse(path),
