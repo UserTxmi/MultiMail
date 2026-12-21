@@ -123,6 +123,7 @@ internal static class BrowserTests
         await CheckWorkspaceAsync(directory, browser, ct);
         await CheckBudgetAsync(directory, ct);
         await CheckReadingAsync(directory, ct);
+        await CheckHistoryAsync(directory, ct);
         File.Delete(path);
     }
 
@@ -132,7 +133,10 @@ internal static class BrowserTests
         public readonly TaskCompletionSource Resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public HttpStatusCode BodyStatus = HttpStatusCode.OK;
         private string expected = "first";
-        public int Headers, OpenedAfter = -1, Active, Overlap;
+        public int Headers, OpenedAfter = -1, Active, Overlap, Baselines, History, Lists;
+        public bool FailList;
+        public string Delta = """{"historyId":"100"}""";
+        public string Start = "100";
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -143,8 +147,23 @@ internal static class BrowserTests
                 var uri = request.RequestUri!;
                 var id = uri.Segments.Last();
                 string json;
-                if (id == "messages")
+                if (id == "profile")
+                {
+                    Baselines++;
+                    json = """{"historyId":"100"}""";
+                }
+                else if (id == "history")
+                {
+                    History++;
+                    Check(Decode(uri.Query[1..])["startHistoryId"] == Start);
+                    json = Delta;
+                }
+                else if (id == "messages")
+                {
+                    Lists++;
+                    if (FailList) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
                     json = "{\"messages\":[" + string.Join(',', Enumerable.Range(1, 50).Select(i => "{\"id\":\"" + i + "\"}")) + "]}";
+                }
                 else if (uri.Query.Contains("format=metadata"))
                 {
                     if (++Headers == 1)
@@ -152,7 +171,7 @@ internal static class BrowserTests
                         Started.SetResult();
                         await Resume.Task.WaitAsync(ct);
                     }
-                    json = "{\"id\":\"" + id + "\",\"internalDate\":\"1700000000000\",\"payload\":{}}";
+                    json = "{\"id\":\"" + id + "\",\"internalDate\":\"1700000000000\",\"labelIds\":[\"INBOX\"],\"payload\":{}}";
                 }
                 else
                 {
@@ -230,6 +249,44 @@ internal static class BrowserTests
         Console.WriteLine("PASS Gmail: queued read before next metadata GET, paging, cancellation, token rotation and shared Retry-After");
     }
 
+    private static async Task CheckHistoryAsync(string directory, CancellationToken ct)
+    {
+        var a = Account.Cloud("alpha@example.invalid", DesktopClient.Load(directory, Service.Google)!);
+        var b = a with { Id = Guid.NewGuid(), User = "beta@example.invalid" };
+        var sessions = new Sessions();
+        sessions.Access[a.Id] = sessions.Access[b.Id] = "first";
+        var budget = new NetworkBudget();
+        var http = new BusyInbox();
+        using var cloud = new CloudMail(new DesktopOAuth(new Mock(), _ => throw new InvalidOperationException()),
+            sessions, new GoogleInbox(new GmailReader(http, 1)), new Reader(Service.Microsoft));
+        Task<MailPage> Sync(Account account, string? cursor = null) => cloud.InboxAsync(directory, budget, account, cursor, ct);
+        var first = Sync(a);
+        await http.Started.Task.WaitAsync(ct);
+        var second = Sync(a);
+        http.Resume.SetResult();
+        await Task.WhenAll(first, second);
+        Check(http is { Baselines: 1, History: 1, Lists: 1, Headers: 50, Overlap: 0 });
+        await Sync(a, "independent-cursor");
+        Check((await Sync(b)).Letters.All(l => l.Account == b));
+        Check(http is { Baselines: 2, History: 1, Lists: 3, Headers: 150 });
+        http.Delta = """{"historyId":"101","history":[{"id":"101","labelsAdded":[{"message":{"id":"1"},"labelIds":["UNREAD"]}]}]}""";
+        http.FailList = true;
+        try { await Sync(a); throw new InvalidOperationException(); }
+        catch (GmailReadException e) when (e.StatusCode == HttpStatusCode.ServiceUnavailable) { }
+        http.FailList = false;
+        Check((await Sync(a)).Letters.Single(l => l.RemoteId == "1").Unread);
+        http.Start = "101";
+        http.Delta = """{"historyId":"101"}""";
+        Check((await Sync(a)).Letters.Single(l => l.RemoteId == "1").Unread);
+        Check(http is { Baselines: 2, History: 4, Lists: 5, Headers: 150 });
+        await cloud.RemoveAsync(a, ct);
+        sessions.Access[a.Id] = "first";
+        Check((await Sync(a)).Letters.All(l => !l.Unread));
+        await Sync(a with { User = "new@example.invalid" });
+        Check(http is { Baselines: 4, History: 4, Lists: 7, Headers: 250 });
+        Console.WriteLine("PASS Gmail: serialized checkpoints, cursor and account isolation, rollback, flags, removal and identity change");
+    }
+
     private sealed class Clock : TimeProvider
     {
         public long Seconds;
@@ -290,7 +347,7 @@ internal static class BrowserTests
     {
         public string Expected = "first";
         public bool Unauthorized;
-        public int OriginalRequests;
+        public int OriginalRequests, HistoryRequests;
         private string Original()
         {
             OriginalRequests++;
@@ -313,12 +370,14 @@ internal static class BrowserTests
                 Expected = "second";
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
             }
+            if (uri.AbsolutePath == "/gmail/v1/users/me/history") HistoryRequests++;
             var json = uri.AbsolutePath switch
             {
-                "/gmail/v1/users/me/profile" => """{"emailAddress":"mail@example.invalid"}""",
+                "/gmail/v1/users/me/profile" => """{"emailAddress":"mail@example.invalid","historyId":"123"}""",
+                "/gmail/v1/users/me/history" => """{"historyId":"123"}""",
                 "/gmail/v1/users/me/messages" => """{"messages":[{"id":"001"}]}""",
                 "/gmail/v1/users/me/messages/001" when uri.Query.Contains("format=metadata") =>
-                    """{"id":"001","internalDate":"1700000000000","labelIds":["UNREAD"],"payload":{"headers":[{"name":"Subject","value":"Test"}]}}""",
+                    """{"id":"001","internalDate":"1700000000000","labelIds":["INBOX","UNREAD"],"payload":{"headers":[{"name":"Subject","value":"Test"}]}}""",
                 "/gmail/v1/users/me/messages/001" => """{"id":"001","payload":{"mimeType":"text/plain","body":{"data":"SGVsbG8","size":5}}}""",
                 "/gmail/v1/users/me/messages/002" => """{"id":"002","sizeEstimate":300,"snippet":"Short preview","payload":{"mimeType":"text/plain","body":{"attachmentId":"skip"}}}""",
                 "/gmail/v1/users/me/messages/003" when uri.Query == "?format=raw&fields=id,raw" => Original(),
@@ -373,6 +432,8 @@ internal static class BrowserTests
                 Check(view.Text.Trim() == "Hello" && auth.Requests.Count == 1);
                 if (service == Service.Google)
                 {
+                    var unchanged = await profile.Cloud.InboxAsync(directory, budget, a, null, ct);
+                    Check(google.HistoryRequests == 1 && unchanged.Letters.Single() == m);
                     var preview = await profile.Cloud.ViewAsync(directory, budget, m with { RemoteId = "002" }, ct);
                     Check(preview is { Text: "Short preview", PreviewReason: not null, Cacheable: false });
                     Check(google.OriginalRequests == 0);

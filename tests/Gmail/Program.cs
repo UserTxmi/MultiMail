@@ -7,7 +7,7 @@ using MultiMail.Core.Gmail;
 
 namespace MultiMail.Tests.Gmail;
 
-internal static class Program
+internal static partial class Program
 {
     private const string Alpha = "fixture-alpha", Beta = "fixture-beta";
     private const string Root = "/gmail/v1/users/me/";
@@ -47,7 +47,8 @@ internal static class Program
             ("two simultaneous accounts are isolated", Accounts),
             ("mismatched metadata identity is not returned", WrongId),
             ("MIME bounds, malformed data, absent data", MimeLimits),
-            ("unread is derived only from label IDs", Flags)
+            ("unread is derived only from label IDs", Flags),
+            .. HistoryChecks()
         ];
         int passed = 0;
         foreach (var (name, run) in checks)
@@ -90,7 +91,7 @@ internal static class Program
                 r.Headers.Authorization?.Scheme != "Bearer" || r.Headers.Contains("Cookie"))
                 Violations.Enqueue("request");
             string bearer = r.Headers.Authorization?.Parameter ?? "";
-            if (bearer != Alpha && bearer != Beta) Violations.Enqueue("authorization");
+            if (bearer is not (Alpha or Beta or RotatedAlpha)) Violations.Enqueue("authorization");
             Calls.Enqueue((uri, bearer));
             return answer(r, ct);
         }

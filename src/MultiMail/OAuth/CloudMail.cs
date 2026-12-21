@@ -66,9 +66,13 @@ internal sealed class CloudMail(DesktopOAuth oauth, ISessions sessions, ICloudRe
             if (current != null && !current.SameEndpoint(identified)) throw new OAuthException(OAuthError.WrongAccount);
             if (current == null && profile.Items.Any(identified.SameEndpoint)) throw new OAuthException(OAuthError.Duplicate);
             var a = current ?? identified;
-            var page = await reader.InboxAsync(a, grant.Access, null, ct);
+            Core.Gmail.GmailSnapshot? snapshot = null;
+            MailPage page;
+            if (reader is GoogleInbox gmail) (page, snapshot) = await gmail.InitialAsync(a, grant.Access, ct);
+            else page = await reader.InboxAsync(a, grant.Access, null, ct);
             ct.ThrowIfCancellationRequested();
             await profile.LinkCloudAsync(a, current != null, () => sessions.LinkAsync(a, grant, ct));
+            if (snapshot != null) ((GoogleInbox)reader).Linked(a, snapshot);
             return (a, page);
         }, ct);
         return (account, page);
@@ -121,6 +125,10 @@ internal sealed class CloudMail(DesktopOAuth oauth, ISessions sessions, ICloudRe
         return new(empty ? "Sin texto disponible." : text, [], reason == null, reason);
     }
 
-    public Task RemoveAsync(Account account, CancellationToken ct) => sessions.RemoveAsync(account, ct);
+    public Task RemoveAsync(Account account, CancellationToken ct)
+    {
+        if (google is GoogleInbox gmail) gmail.Forget(account.Id);
+        return sessions.RemoveAsync(account, ct);
+    }
     public void Dispose() { google.Dispose(); microsoft.Dispose(); oauth.Dispose(); }
 }

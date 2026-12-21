@@ -43,7 +43,7 @@ public interface IGmailRequests
     Task<T> RunAsync<T>(Func<string, Task<T>> request, CancellationToken ct);
 }
 
-public sealed class GmailReader : IDisposable
+public sealed partial class GmailReader : IDisposable
 {
     public const string RequiredScope = "https://www.googleapis.com/auth/gmail.readonly";
     private const string Root = "https://gmail.googleapis.com/gmail/v1/users/me/";
@@ -108,12 +108,7 @@ public sealed class GmailReader : IDisposable
         ct.ThrowIfCancellationRequested();
         if (size is < 1 or > 50) throw new ArgumentOutOfRangeException(nameof(size));
         if (cursor is not null && !Opaque(cursor, MaxCursor)) throw InvalidInput(nameof(cursor));
-        string route = "messages?labelIds=INBOX&maxResults=" + size.ToString(CultureInfo.InvariantCulture) +
-            "&fields=messages(id),nextPageToken,resultSizeEstimate" +
-            (cursor is null ? "" : "&pageToken=" + Uri.EscapeDataString(cursor));
-
-        var (ids, next) = await GetAsync(route, requests, ListLimit, (root, _) => ReadPage(root, size), ct)
-            .ConfigureAwait(false);
+        var (ids, next) = await ListInboxIdsAsync(requests, size, cursor, false, ct).ConfigureAwait(false);
         var results = new CloudHeader?[ids.Length];
         await Parallel.ForEachAsync(Enumerable.Range(0, ids.Length), new ParallelOptions
         {
@@ -123,9 +118,7 @@ public sealed class GmailReader : IDisposable
             string id = ids[index];
             try
             {
-                results[index] = await GetAsync("messages/" + Uri.EscapeDataString(id) +
-                    "?format=metadata&metadataHeaders=From&metadataHeaders=Subject&fields=id,internalDate,labelIds,payload(headers(name,value))",
-                    requests, MetadataLimit, (root, _) => ReadHeader(root, id), token).ConfigureAwait(false);
+                results[index] = await MetadataAsync(requests, id, false, token).ConfigureAwait(false);
             }
             catch (GmailReadException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
             {
@@ -185,7 +178,25 @@ public sealed class GmailReader : IDisposable
             }, ct);
     }
 
-    private static (string[] Ids, string? Next) ReadPage(JsonElement root, int size)
+    private Task<(string[] Ids, string? Next)> ListInboxIdsAsync(IGmailRequests requests, int size, string? cursor,
+        bool requireUnique, CancellationToken ct)
+    {
+        string route = "messages?labelIds=INBOX&maxResults=" + size.ToString(CultureInfo.InvariantCulture) +
+            "&fields=messages(id),nextPageToken,resultSizeEstimate" +
+            (cursor is null ? "" : "&pageToken=" + Uri.EscapeDataString(cursor));
+        return GetAsync(route, requests, ListLimit, (root, _) => ReadPage(root, size, requireUnique), ct);
+    }
+
+    private Task<CloudHeader?> MetadataAsync(IGmailRequests requests, string id, bool requireInbox, CancellationToken ct) =>
+        GetAsync<CloudHeader?>("messages/" + Uri.EscapeDataString(id) +
+            "?format=metadata&metadataHeaders=From&metadataHeaders=Subject&fields=id,internalDate,labelIds,payload(headers(name,value))",
+            requests, MetadataLimit, (root, _) =>
+            {
+                var header = ReadHeader(root, id, out bool inbox);
+                return requireInbox && !inbox ? null : header;
+            }, ct);
+
+    private static (string[] Ids, string? Next) ReadPage(JsonElement root, int size, bool requireUnique)
     {
         string? next = null;
         if (root.TryGetProperty("nextPageToken", out var c))
@@ -207,17 +218,19 @@ public sealed class GmailReader : IDisposable
             string id = Field(entry, "id", MaxId);
             if (!ValidId(id)) throw InvalidResponse();
             if (seen.Add(id)) ids.Add(id);
+            else if (requireUnique) throw InvalidResponse();
         }
         return (ids.ToArray(), next);
     }
 
-    private static CloudHeader ReadHeader(JsonElement root, string id)
+    private static CloudHeader ReadHeader(JsonElement root, string id, out bool inbox)
     {
         MatchId(root, id);
         if (!long.TryParse(Field(root, "internalDate", 20), NumberStyles.None, CultureInfo.InvariantCulture, out var ms))
             throw InvalidResponse();
         var date = DateTimeOffset.FromUnixTimeMilliseconds(ms);
         bool unread = false;
+        inbox = false;
         if (root.TryGetProperty("labelIds", out var labels))
         {
             if (labels.ValueKind != JsonValueKind.Array || labels.GetArrayLength() > 512) throw InvalidResponse();
@@ -226,6 +239,7 @@ public sealed class GmailReader : IDisposable
                 string? value = label.GetString();
                 if (!Clean(value, 256, false)) throw InvalidResponse();
                 unread |= value == "UNREAD";
+                inbox |= value == "INBOX";
             }
         }
 

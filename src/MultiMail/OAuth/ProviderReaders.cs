@@ -6,6 +6,29 @@ namespace MultiMail.OAuth;
 
 internal sealed class GoogleInbox(GmailReader reader) : ICloudReader
 {
+    // Serialize only first-page scans. Reads and pagination still get a turn between GETs.
+    private sealed class Inbox(Account account, GmailSnapshot? snapshot = null)
+    {
+        public readonly Account Account = account;
+        public readonly SemaphoreSlim Gate = new(1, 1);
+        public GmailSnapshot? Snapshot = snapshot;
+    }
+
+    private readonly Dictionary<Guid, Inbox> inboxes = [];
+
+    public void Forget(Guid id) { lock (inboxes) inboxes.Remove(id); }
+
+    public void Linked(Account account, GmailSnapshot snapshot)
+    {
+        lock (inboxes) inboxes[account.Id] = new(account, snapshot);
+    }
+
+    public async Task<(MailPage Page, GmailSnapshot Snapshot)> InitialAsync(Account account, string access, CancellationToken ct)
+    {
+        var snapshot = await reader.SyncInboxAsync(access, null, ct);
+        return (ConvertPage(account, snapshot.Page), snapshot);
+    }
+
     public Task<string> AddressAsync(string access, CancellationToken ct) => reader.AddressAsync(access, ct);
 
     public async Task<MailPage> InboxAsync(Account account, string access, string? cursor, CancellationToken ct)
@@ -18,8 +41,34 @@ internal sealed class GoogleInbox(GmailReader reader) : ICloudReader
     public async Task<MailPage> ReadPageAsync(Account account, IGmailRequests requests, string? cursor, CancellationToken ct)
     {
         if (account.Provider != Service.Google) throw new InvalidOperationException();
-        var page = await reader.ReadPageAsync(requests, 50, cursor, ct);
-        return ConvertPage(account, page);
+        if (cursor != null) return ConvertPage(account, await reader.ReadPageAsync(requests, 50, cursor, ct));
+        Inbox inbox;
+        lock (inboxes)
+        {
+            if (!inboxes.TryGetValue(account.Id, out var found) || found.Account != account)
+                inboxes[account.Id] = found = new(account);
+            inbox = found;
+        }
+        await inbox.Gate.WaitAsync(ct);
+        try
+        {
+            lock (inboxes) EnsureCurrent();
+            var snapshot = await reader.SyncInboxAsync(requests, inbox.Snapshot, ct);
+            var page = ConvertPage(account, snapshot.Page);
+            lock (inboxes)
+            {
+                EnsureCurrent();
+                inbox.Snapshot = snapshot;
+            }
+            return page;
+        }
+        finally { inbox.Gate.Release(); }
+
+        void EnsureCurrent()
+        {
+            ct.ThrowIfCancellationRequested();
+            if (inboxes.GetValueOrDefault(account.Id) != inbox) throw new OperationCanceledException();
+        }
     }
 
     private static MailPage ConvertPage(Account account, MultiMail.Core.Gmail.CloudPage page)
@@ -61,7 +110,11 @@ internal sealed class GoogleInbox(GmailReader reader) : ICloudReader
         });
     }
 
-    public void Dispose() => reader.Dispose();
+    public void Dispose()
+    {
+        lock (inboxes) inboxes.Clear();
+        reader.Dispose();
+    }
 }
 
 internal sealed class MicrosoftInbox(GraphReader reader) : ICloudReader
