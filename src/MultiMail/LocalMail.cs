@@ -24,7 +24,7 @@ internal sealed class LocalMail : IDisposable
     private static Guid Id(Account a) => new(SHA256.HashData(Encoding.UTF8.GetBytes(
         $"{a.Id:D}\t{a.Host}\t{a.Port}\t{a.User}" + (a.ClientId == null ? "" : $"\t{a.ClientId}"))).AsSpan(0,16));
 
-    private static CacheKey Key(Letter m) => new(Id(m.Account), m.Folder, m.Validity, m.Uid, m.RemoteId);
+    private static CacheKey Key(Guid accountId, Letter m) => new(accountId, m.Folder, m.Validity, m.Uid, m.RemoteId);
 
     private MailCache Open()
     {
@@ -53,19 +53,21 @@ internal sealed class LocalMail : IDisposable
     public Task StoreAsync(Account a, string folder, MailPage page, int skip, CancellationToken ct) => Run(cache =>
     {
         if (removed.Contains(a.Id) || a.Removing) return false;
+        if (page.Letters.Any(m => m.Account != a)) throw new InvalidDataException();
+        var id = Id(a);
+        CachedHeader Header(Letter m) => new(Key(id, m), m.Date, m.Sender, m.Subject, m.Unread);
         if (a.Provider != null)
         {
-            if (folder != "INBOX" || page.Letters.Length > 50 || page.Letters.Any(m => m.Account != a || m.RemoteId == null))
+            if (folder != "INBOX" || page.Letters.Length > 50 || page.Letters.Any(m => m.RemoteId == null))
                 throw new InvalidDataException();
             // API cursors are opaque and pages may shrink while listing. Never prune by UID range.
-            cache.StorePage(Id(a), folder, page.Validity, page.Letters.Select(m =>
-                new CachedHeader(Key(m), m.Date, m.Sender, m.Subject, m.Unread)).ToArray());
+            cache.StorePage(id, folder, page.Validity, page.Letters.Select(Header).ToArray());
             return true;
         }
         if (skip < 0 || page.Letters.Length != Math.Clamp(page.Total - skip, 0, 50)) throw new InvalidDataException();
         if (skip > 0 && page.Letters.Length == 0) return false;
-        var headers = page.Letters.Select(m => new CachedHeader(Key(m), m.Date, m.Sender, m.Subject, m.Unread)).ToArray();
-        cache.StoreWindow(Id(a), folder, page.Validity, headers, skip == 0, skip + headers.Length == page.Total);
+        var headers = page.Letters.Select(Header).ToArray();
+        cache.StoreWindow(id, folder, page.Validity, headers, skip == 0, skip + headers.Length == page.Total);
         return true;
     }, ct);
 
@@ -79,11 +81,11 @@ internal sealed class LocalMail : IDisposable
     }, ct);
 
     public Task<string?> BodyAsync(Letter m, CancellationToken ct) => Run(cache =>
-        removed.Contains(m.Account.Id) ? null : cache.GetBody(Key(m)), ct);
+        removed.Contains(m.Account.Id) ? null : cache.GetBody(Key(Id(m.Account), m)), ct);
 
     public Task SaveBodyAsync(Letter m, string body, CancellationToken ct) => Run(cache =>
     {
-        if (!removed.Contains(m.Account.Id)) cache.PutBody(Key(m), body);
+        if (!removed.Contains(m.Account.Id)) cache.PutBody(Key(Id(m.Account), m), body);
         return true;
     }, ct);
 

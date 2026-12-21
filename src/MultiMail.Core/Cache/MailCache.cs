@@ -122,6 +122,8 @@ public sealed class MailCache : IDisposable
             VALUES($a,$f,$v,$u,$d,$z,$s,$t,$n,$c)
             ON CONFLICT(account,folder,validity,uid) DO UPDATE SET utc=excluded.utc,zone=excluded.zone,
                 sender=excluded.sender,subject=excluded.subject,unread=excluded.unread,charge=excluded.charge
+            WHERE (utc,zone,sender,subject,unread,charge) IS NOT
+                (excluded.utc,excluded.zone,excluded.sender,excluded.subject,excluded.unread,excluded.charge)
             """, tx, ("$a",account), ("$f",box), ("$v",(long)validity));
         var uid = upsert.Parameters.AddWithValue("$u", 0L);
         var date = upsert.Parameters.Add("$d", SqliteType.Integer);

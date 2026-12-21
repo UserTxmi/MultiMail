@@ -90,6 +90,7 @@ static async Task LocalHistory(string directory)
         await profile.AddAsync(a, "sample-1", ct);
         await profile.AddAsync(b, "sample-2", ct);
         var mail = profile.Mail;
+        await Reject<InvalidDataException>(() => mail.StoreAsync(a, "INBOX", new(42, 1, [second]), 0, ct));
         await mail.StoreAsync(a, "INBOX", new(42, 54, rows[..50]), 0, ct);
         await mail.StoreAsync(a, "INBOX", new(42, 54, rows[50..]), 50, ct);
         await mail.StoreAsync(a, "Archive", new(42, 1, [archived]), 0, ct);

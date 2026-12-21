@@ -53,6 +53,41 @@ internal static class Program
         Check(reopened.GetBody(h.Key) == "", "empty is not missing");
     }
 
+    private static void RepeatedPage(string path)
+    {
+        var rows = Enumerable.Range(1,50).Select(i => H(0) with { Key = new(A,"INBOX",1,0,$"m{i}") }).ToArray();
+        using (var cache = new MailCache(path))
+        {
+            Page(cache, rows);
+            cache.PutBody(rows[0].Key,"cached");
+        }
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource=path, Pooling=false }.ToString());
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            CREATE TABLE updates(id INTEGER);
+            CREATE TRIGGER count_changes AFTER UPDATE ON headers BEGIN INSERT INTO updates VALUES(NEW.id); END;
+            """;
+        cmd.ExecuteNonQuery();
+        db.Close();
+        using (var cache = new MailCache(path))
+        {
+            Page(cache, rows);
+            rows[0] = rows[0] with { Unread = true };
+            rows[1] = rows[1] with { Date = rows[1].Date.ToUniversalTime() };
+            rows[2] = rows[2] with { Subject = "S" };
+            Page(cache, rows);
+            Page(cache, rows);
+            var found = Find(cache).ToDictionary(h => h.Key);
+            Check(rows.All(h => found[h.Key] == h && found[h.Key].Date.EqualsExact(h.Date)), "changed fields");
+            Check(cache.GetBody(rows[0].Key) == "cached", "body survived refresh");
+        }
+        db.Open();
+        cmd.CommandText = "SELECT count(*) FROM updates";
+        var updates = (long)cmd.ExecuteScalar()!;
+        Check(updates == 3, $"expected 3 changed headers, got {updates} updates");
+    }
+
     private static void Isolation(string path)
     {
         using var c = new MailCache(path);
@@ -262,6 +297,7 @@ internal static class Program
         var checks=new (string Name,Action<string> Run)[]{
             ("reopen, upsert, Unicode, exact date/body",PersistAndFlags),
             ("opaque provider IDs and legacy IMAP UIDs",OpaqueIds),
+            ("unchanged page skips updates; flag, offset and case changes persist",RepeatedPage),
             ("account/folder isolation, INBOX, account removal",Isolation),
             ("UIDVALIDITY, empty page, unsigned extremes",EmptyValidity),
             ("literal search, filters and stable tied pagination",LiteralAndOrder),
