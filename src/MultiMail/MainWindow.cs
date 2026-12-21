@@ -408,9 +408,9 @@ internal sealed partial class MainWindow : Window
                 view = await Task.Run(() => imap.ViewAsync(letter, password, token.Token));
             }
             if (token.IsCancellationRequested) return;
-            if (view.Incomplete)
+            if (view.PreviewReason is { } reason)
             {
-                reader.Children.Insert(4, Tone("Vista previa · No se pudo mostrar el mensaje completo.", Warning, 14, true));
+                reader.Children.Insert(4, Tone("Vista previa · " + reason, Warning, 14, true));
                 Retry();
             }
             DisplayBody(text, view.Text, letter.Subject);

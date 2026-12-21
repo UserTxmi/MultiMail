@@ -16,6 +16,56 @@ public static class SafeContent
     private static bool IsBody(TextPart part) =>
         !part.IsAttachment && part.FileName is null && (part.IsPlain || part.IsHtml);
 
+    // A second parser for a bounded, text-only RFC 5322 message. Keep all data in memory,
+    // reject unexpected parts and never descend into forwarded messages.
+    public static string ReadOriginal(byte[] original, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (original.Length is 0 or > MaxBodyBytes) throw new InvalidDataException();
+        var options = new ParserOptions { MaxMimeDepth = 12, MaxHeaderLength = 32768 };
+        using var source = new MemoryStream(original, writable: false);
+        using var message = MimeMessage.Load(options, source, MimeContentStorage.Source, ct);
+        int remaining = 256;
+        TextPart? plain = null, html = null;
+        bool Visit(MimeEntity entity)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (--remaining < 0 || entity.Headers.Count > 512 || entity.IsAttachment || entity.ContentType.Name != null ||
+                entity.Headers.Count(h => h.Id == HeaderId.ContentType) != 1 ||
+                entity.Headers.Count(h => h.Id == HeaderId.ContentDisposition) > 1 ||
+                entity.Headers.Any(h => h.Id == HeaderId.ContentDisposition &&
+                    !h.Value.Trim().Equals("inline", StringComparison.OrdinalIgnoreCase))) return false;
+            if (entity is Multipart group)
+            {
+                foreach (var child in group) if (!Visit(child)) return false;
+                return true;
+            }
+            if (entity is not TextPart text || !IsBody(text)) return false;
+            if (text.Content == null) return true;
+            if (text.IsPlain) plain ??= text;
+            else html ??= text;
+            return true;
+        }
+        if (message.Body == null || !Visit(message.Body)) return string.Empty;
+        Span<byte> buffer = stackalloc byte[4096];
+        foreach (var part in new[] { plain, html })
+        {
+            if (part?.Content is not { } content) continue;
+            ct.ThrowIfCancellationRequested();
+            using var decoded = content.Open();
+            int total = 0, n;
+            while ((n = decoded.Read(buffer)) != 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                if ((total += n) > 512 * 1024) break;
+            }
+            if (total > 512 * 1024) continue;
+            var rendered = ReadText(part);
+            if (!string.IsNullOrWhiteSpace(rendered)) return rendered;
+        }
+        return string.Empty;
+    }
+
     /// <summary>Prefers a supplied text/plain body; otherwise reads the supplied text/html body.</summary>
     public static string ReadPreferredText(TextPart? plain, TextPart? html)
     {

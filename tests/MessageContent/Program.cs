@@ -69,6 +69,23 @@ internal static class Program
         Check(readable.Contains("Primero") && readable.Contains("después") && !readable.Contains("INTERNA"), "HTML incompleto");
     }
 
+    private static void Original()
+    {
+        static string Read(string mime) => SafeContent.ReadOriginal(Encoding.UTF8.GetBytes(mime), default);
+        const string plain = "Content-Type: text/plain; charset=utf-8\r\n\r\n";
+        const string multipart = "Content-Type: multipart/mixed; boundary=sample\r\n\r\n--sample\r\n";
+        Equal("Café", Read("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nQ2Fmw6k="));
+        Equal("Texto", Read("Content-Type: text/html\r\n\r\n<p>Texto</p><script>hidden</script><img src='https://example.invalid/track'>").Trim());
+        foreach (var part in new[] { "Content-Type: text/plain; name=file.txt", "Content-Type: text/calendar",
+            "Content-Type: text/html\r\nContent-Disposition: attachment", "Content-Type: text/plain\r\nContent-Disposition: inline; filename=x",
+            "Content-Type: message/rfc822", "Content-Type: image/jpeg", "Content-Type: text/plain\r\nContent-Type: text/html" })
+            Equal("", Read(multipart + plain + "First\r\n--sample\r\n" + part + "\r\n\r\n" + plain + "Hidden\r\n--sample--\r\n"));
+        Equal("", Read(plain + new string('a', 512 * 1024 + 1)));
+        Equal(100_000, Read(plain + new string('a', 512 * 1024)).Length);
+        Throws<InvalidDataException>(() => SafeContent.ReadOriginal(new byte[1024 * 1024 + 1], default));
+        Throws<OperationCanceledException>(() => SafeContent.ReadOriginal([], new CancellationToken(true)));
+    }
+
     private static void ReadingView()
     {
         string query = new('b', 256);
@@ -249,6 +266,7 @@ internal static class Program
     {
         foreach (var (name, run) in new (string, Action)[] {
             ("MIME y preferencia de texto", PlainAndPreference), ("HTML inerte y mal formado", HtmlAndMalformed),
+            ("original MIME, adjuntos inesperados, límites y cancelación", Original),
             ("vista de lectura, títulos y enlaces largos", ReadingView),
             ("exclusión de adjuntos", BodiesOnly), ("límites del cuerpo", BodyLimits), ("nombres portables", Names),
             ("metadatos BODYSTRUCTURE", Catalog) })

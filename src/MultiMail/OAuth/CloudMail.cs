@@ -2,7 +2,7 @@ using MultiMail.MessageContent;
 
 namespace MultiMail.OAuth;
 
-internal readonly record struct CloudContent(string Text, bool Html, bool Incomplete = false)
+internal readonly record struct CloudContent(string Text, bool Html, string? PreviewReason = null)
 {
     public override string ToString() => nameof(CloudContent);
 }
@@ -103,8 +103,9 @@ internal sealed class CloudMail(DesktopOAuth oauth, ISessions sessions, ICloudRe
         var result = await ReadAsync(directory, letter.Account, budget,
             (reader, access) => reader.BodyAsync(access, letter.RemoteId, ct), ct);
         var text = SafeContent.Preview(result.Text, result.Html);
-        var incomplete = result.Incomplete || string.IsNullOrWhiteSpace(text);
-        return new(string.IsNullOrWhiteSpace(text) ? "Sin texto disponible." : text, [], !incomplete, incomplete);
+        var empty = string.IsNullOrWhiteSpace(text);
+        var reason = result.PreviewReason ?? (empty ? "El mensaje no contiene texto visible." : null);
+        return new(empty ? "Sin texto disponible." : text, [], reason == null, reason);
     }
 
     public Task RemoveAsync(Account account, CancellationToken ct) => sessions.RemoveAsync(account, ct);

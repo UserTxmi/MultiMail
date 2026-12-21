@@ -18,8 +18,11 @@ public sealed record CloudPage(IReadOnlyList<CloudHeader> Headers, string? NextC
     public override string ToString() => nameof(CloudPage);
 }
 
-public sealed record CloudBody(string Text, bool IsHtml, bool Incomplete = false)
+public enum BodyIssue { None, NoText, Headers, Encoding, TooLarge, External, Malformed }
+
+public sealed record CloudBody(string Text, bool IsHtml, BodyIssue Issue = BodyIssue.None, bool CanReadOriginal = false)
 {
+    public bool Incomplete => Issue != BodyIssue.None;
     public override string ToString() => nameof(CloudBody);
 }
 
@@ -123,26 +126,47 @@ public sealed class GmailReader : IDisposable
     {
         ct.ThrowIfCancellationRequested();
         if (!ValidId(id)) throw InvalidInput(nameof(id));
-        return GetAsync("messages/" + Uri.EscapeDataString(id) + "?format=full&fields=id,payload,snippet",
+        return GetAsync("messages/" + Uri.EscapeDataString(id) + "?format=full&fields=id,payload,snippet,sizeEstimate",
             accessToken, FullLimit, (root, token) =>
             {
                 MatchId(root, id);
-                CloudBody? preview = null;
-                if (root.TryGetProperty("snippet", out var snippet) && snippet.ValueKind == JsonValueKind.String &&
-                    snippet.GetString() is { Length: > 0 and <= 4096 } sample && !string.IsNullOrWhiteSpace(sample))
-                    preview = new CloudBody(WebUtility.HtmlDecode(sample), false, true);
+                CloudBody body;
+                root.TryGetProperty("payload", out var payload);
+                string? preview = root.TryGetProperty("snippet", out var snippet) && snippet.ValueKind == JsonValueKind.String &&
+                    snippet.GetString() is { Length: > 0 and <= 4096 } sample && !string.IsNullOrWhiteSpace(sample)
+                    ? WebUtility.HtmlDecode(sample) : null;
                 try
                 {
-                    if (!root.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.Object)
-                        throw InvalidResponse();
-                    var body = MimeBody.Read(payload, token);
-                    return body.Incomplete && preview != null ? preview : body;
+                    body = MimeBody.Read(payload, token);
+                    if (!body.Incomplete) return body;
                 }
-                catch (Exception ex) when (preview != null && ex is GmailReadException or InvalidOperationException or KeyNotFoundException)
+                catch (Exception ex) when (ex is GmailReadException or InvalidOperationException or KeyNotFoundException)
                 {
-                    // Only the separate, provider-supplied preview. Never render broken MIME or fetch attachments.
-                    return preview;
+                    body = new("El cuerpo del mensaje no está disponible.", false, BodyIssue.Malformed);
                 }
+                bool eligible = root.TryGetProperty("sizeEstimate", out var size) && size.ValueKind == JsonValueKind.Number &&
+                    size.TryGetInt32(out int estimated) && estimated is > 0 and <= OriginalLimit &&
+                    body.Issue != BodyIssue.TooLarge && MimeBody.OnlyInlineText(payload);
+                if (!eligible && preview == null && body.Issue == BodyIssue.Malformed) throw InvalidResponse();
+                return body with { Text = preview ?? body.Text, CanReadOriginal = eligible };
+            }, ct);
+    }
+
+    private const int OriginalLimit = 1024 * 1024;
+
+    // Used only for small, text-only messages whose structured payload could not be read.
+    public Task<byte[]> OriginalAsync(string accessToken, string id, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!ValidId(id)) throw InvalidInput(nameof(id));
+        return GetAsync("messages/" + Uri.EscapeDataString(id) + "?format=raw&fields=id,raw",
+            accessToken, 1400 * 1024, (root, _) =>
+            {
+                MatchId(root, id);
+                string data = root.GetProperty("raw").GetString() ?? throw InvalidResponse();
+                int size = data.AsSpan().TrimEnd('=').Length * 6 / 8;
+                if (size is < 1 or > OriginalLimit) throw InvalidResponse();
+                return MimeBody.Decode(data, size);
             }, ct);
     }
 

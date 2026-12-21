@@ -27,6 +27,8 @@ internal static class Program
             ("folded MIME headers, tabs and empty alternative", FoldedHeaders),
             ("malformed inline data does not mask an intact alternative", Alternative),
             ("separate preview only for the requested message", Preview),
+            ("original restricted to small inline messages", Recovery),
+            ("original identity, encoding, bounds and cancellation", Original),
             ("HTML is inert data", Html),
             ("attachments, named containers and forwarded messages skipped", Attachments),
             ("external body is unavailable, never fetched", Unavailable),
@@ -233,6 +235,7 @@ internal static class Program
             ("headers", A(H("Content-Type", "multipart/alternative;\r\n\tboundary=fixture"))),
             ("parts", A(Leaf("text/plain", " \r\n"u8.ToArray()), html)));
         Check(await Body(payload) == new CloudBody("<p>Example</p>", true));
+        Check(await Body(Leaf("text/plain", "Body"u8.ToArray(), A(H("Content-Type", "text/plain;\n charset=utf-8")))) == new CloudBody("Body", false));
         foreach (var value in new[] { "inline;\r\n filename=hidden.txt", "inline\r\nX-Forged: yes", "inline\nattachment" })
         {
             var hidden = Leaf("text/plain", "hidden"u8.ToArray(), A(H("Content-Disposition", value)));
@@ -255,12 +258,50 @@ internal static class Program
         string part = O(("mimeType", Q("text/html")), ("body", O(("size", "3"), ("data", Q("bad!")))));
         var h = Respond(_ => Json(Message("fixture", part)));
         using var r = new GmailReader(h);
-        Check(await r.BodyAsync(Alpha, "fixture", default) == new CloudBody("Sample & preview", false, true));
+        Check(await r.BodyAsync(Alpha, "fixture", default) == new CloudBody("Sample & preview", false, BodyIssue.Malformed));
         Check(h.Calls.Single().Uri.Query.Contains("snippet"));
         using var other = new GmailReader(Respond(_ => Json(Message("other", part))));
         await Throws<GmailReadException>(() => other.BodyAsync(Alpha, "fixture", default));
         using var complete = new GmailReader(Respond(_ => Json(Message("fixture", Leaf("text/plain", "Full message"u8.ToArray())))));
         Check(await complete.BodyAsync(Alpha, "fixture", default) == new CloudBody("Full message", false));
+    }
+
+    private static async Task Recovery()
+    {
+        var bad = O(("mimeType", Q("text/html")), ("body", O(("size", "3"), ("data", Q("bad!")))));
+        async Task<bool> CanRead(string part, int size = 400)
+        {
+            var message = O(("id", Q("fixture")), ("payload", part), ("snippet", Q("preview")), ("sizeEstimate", size.ToString()));
+            using var reader = new GmailReader(Respond(_ => Json(message)));
+            return (await reader.BodyAsync(Alpha, "fixture", default)).CanReadOriginal;
+        }
+        Check(await CanRead(bad) && await CanRead(Multi(bad)));
+        var noSnippet = O(("id", Q("fixture")), ("payload", bad), ("sizeEstimate", "400"));
+        using var noPreview = new GmailReader(Respond(_ => Json(noSnippet)));
+        Check((await noPreview.BodyAsync(Alpha, "fixture", default)) is { CanReadOriginal: true, Issue: BodyIssue.Malformed });
+        Check(!await CanRead(bad, 1048577) && !await CanRead(bad, 0));
+        foreach (string other in new[] { Leaf("text/plain", [], file: "named"), Leaf("image/png", []),
+            Leaf("text/plain", [], A(H("Content-Type", "text/html"))),
+            Leaf("text/plain", [], A(H("Content-Disposition", "inline"), H("Content-Disposition", "inline"))),
+            Leaf("text/plain", [], A(H("Content-Type", "text/plain"), H("Content-Type", "text/plain"))),
+            Leaf("text/plain", [], A(H("Content-Disposition", "attachment"))), Leaf("text/html", [], A(H("Content-Type", "text/html; name*=x"))),
+            O(("mimeType", Q("text/plain")), ("body", O(("attachmentId", Q("skip"))))),
+            O(("mimeType", Q("message/rfc822")), ("parts", A(bad))) })
+            Check(!await CanRead(Multi(bad, other)));
+    }
+
+    private static async Task Original()
+    {
+        var h = Respond(_ => Json(O(("id", Q("fixture")), ("raw", Q("YQ==")))));
+        using var reader = new GmailReader(h);
+        Check((await reader.OriginalAsync(Alpha, "fixture", default)).SequenceEqual("a"u8.ToArray()));
+        await Throws<OperationCanceledException>(() => reader.OriginalAsync(Alpha, "fixture", new CancellationToken(true)));
+        Check(h.Calls.Single().Uri.Query == "?format=raw&fields=id,raw");
+        foreach (var pair in new[] { ("other", "YQ"), ("fixture", "Y!"), ("fixture", ""), ("fixture", new string('x', 1398104)) })
+        {
+            using var bad = new GmailReader(Respond(_ => Json(O(("id", Q(pair.Item1)), ("raw", Q(pair.Item2))))));
+            await Throws<GmailReadException>(() => bad.OriginalAsync(Alpha, "fixture", default));
+        }
     }
 
     private static async Task Html()
@@ -288,7 +329,7 @@ internal static class Program
     private static async Task Unavailable()
     {
         var b = await Body(O(("mimeType", Q("text/plain")), ("body", O(("attachmentId", Q("NOT_FETCHED")), ("size", "10")))));
-        Check(!b.IsHtml && b.Text.Length > 0 && !b.Text.Contains("NOT_FETCHED"));
+        Check(b.Issue == BodyIssue.External && !b.IsHtml && b.Text.Length > 0 && !b.Text.Contains("NOT_FETCHED"));
     }
 
     private static async Task Charset()

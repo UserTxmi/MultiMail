@@ -185,6 +185,17 @@ internal static class BrowserTests
     {
         public string Expected = "first";
         public bool Unauthorized;
+        public int OriginalRequests;
+        private string Original()
+        {
+            OriginalRequests++;
+            const string mime = "MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=example\r\n\r\n" +
+                "--example\r\nContent-Type: text/plain\r\n\r\n \r\n--example\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                "Content-Transfer-Encoding: quoted-printable\r\n\r\n<p>Mensaje =C3=ADntegro</p>" +
+                "<script>ignored</script><img src=3D'https://example.invalid/track'>\r\n--example--\r\n";
+            var data = Convert.ToBase64String(Encoding.UTF8.GetBytes(mime)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            return "{\"id\":\"003\",\"raw\":\"" + data + "\"}";
+        }
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var uri = request.RequestUri!;
@@ -204,7 +215,9 @@ internal static class BrowserTests
                 "/gmail/v1/users/me/messages/001" when uri.Query.Contains("format=metadata") =>
                     """{"id":"001","internalDate":"1700000000000","labelIds":["UNREAD"],"payload":{"headers":[{"name":"Subject","value":"Test"}]}}""",
                 "/gmail/v1/users/me/messages/001" => """{"id":"001","payload":{"mimeType":"text/plain","body":{"data":"SGVsbG8","size":5}}}""",
-                "/gmail/v1/users/me/messages/002" => """{"id":"002","snippet":"Short preview","payload":{"mimeType":"text/plain","body":{"attachmentId":"skip"}}}""",
+                "/gmail/v1/users/me/messages/002" => """{"id":"002","sizeEstimate":300,"snippet":"Short preview","payload":{"mimeType":"text/plain","body":{"attachmentId":"skip"}}}""",
+                "/gmail/v1/users/me/messages/003" when uri.Query == "?format=raw&fields=id,raw" => Original(),
+                "/gmail/v1/users/me/messages/003" => """{"id":"003","sizeEstimate":400,"snippet":"Short preview","payload":{"mimeType":"text/html","body":{"size":6,"data":"SGVsbG8"}}}""",
                 "/v1.0/me" => """{"mail":"mail@example.invalid"}""",
                 "/v1.0/me/mailFolders/inbox/messages" =>
                     """{"value":[{"id":"001","receivedDateTime":"2025-01-01T00:00:00Z","from":{"emailAddress":{"address":"from@example.invalid"}},"subject":"Test","isRead":false}]}""",
@@ -241,7 +254,8 @@ internal static class BrowserTests
             var vault = new LinuxVault();
             var auth = new Mock { Reply = """{"token_type":"Bearer","access_token":"first","refresh_token":"fixture-one","expires_in":3600}""" };
             Account a;
-            using (var profile = Open(auth, new(true), new(false)))
+            var google = new MailHandler(true);
+            using (var profile = Open(auth, google, new(false)))
             {
                 var pending = profile.Cloud!.LinkAsync(profile, budget, service, null, ct);
                 var query = Decode(address.Query[1..]);
@@ -255,7 +269,12 @@ internal static class BrowserTests
                 if (service == Service.Google)
                 {
                     var preview = await profile.Cloud.ViewAsync(directory, budget, m with { RemoteId = "002" }, ct);
-                    Check(preview is { Text: "Short preview", Incomplete: true, Cacheable: false });
+                    Check(preview is { Text: "Short preview", PreviewReason: not null, Cacheable: false });
+                    Check(google.OriginalRequests == 0);
+                    var recovered = await profile.Cloud.ViewAsync(directory, budget, m with { RemoteId = "003" }, ct);
+                    Check(google.OriginalRequests == 1 && recovered is { PreviewReason: null, Cacheable: true } &&
+                        recovered.Text.Trim() == "Mensaje íntegro");
+                    Console.WriteLine("PASS Gmail: bounded original MIME fallback and inert HTML, external part skipped");
                 }
                 await profile.Mail.StoreAsync(a, "INBOX", page, 0, ct);
                 await profile.Mail.SaveBodyAsync(m, view.Text, ct);

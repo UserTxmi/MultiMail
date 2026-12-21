@@ -7,21 +7,70 @@ namespace MultiMail.Core.Gmail;
 internal static class MimeBody
 {
     private const int MaxParts = 256, MaxDepth = 12, MaxTextBytes = 512 * 1024;
-    private static readonly CloudBody Unavailable = new("El cuerpo del mensaje no está disponible.", false, true);
+    private static readonly CloudBody Unavailable = new("El cuerpo del mensaje no está disponible.", false, BodyIssue.NoText);
+
+    // The original includes every MIME part. Skip recovery if any part is external,
+    // named, non-textual, ambiguous or outside the normal traversal limits.
+    public static bool OnlyInlineText(JsonElement root)
+    {
+        int remaining = MaxParts;
+        bool Check(JsonElement part, int depth)
+        {
+            if (depth > MaxDepth || --remaining < 0 || part.ValueKind != JsonValueKind.Object ||
+                !part.TryGetProperty("mimeType", out var type) || type.ValueKind != JsonValueKind.String ||
+                part.TryGetProperty("filename", out var file) && (file.ValueKind != JsonValueKind.String || file.GetString() != "") ||
+                part.TryGetProperty("body", out var body) && (body.ValueKind != JsonValueKind.Object || body.TryGetProperty("attachmentId", out _)))
+                return false;
+            var mime = type.GetString()!;
+            if (part.TryGetProperty("headers", out var headers))
+            {
+                if (headers.ValueKind != JsonValueKind.Array || headers.GetArrayLength() > 512) return false;
+                bool sawDisposition = false, sawType = false;
+                foreach (var header in headers.EnumerateArray())
+                {
+                    if (header.ValueKind != JsonValueKind.Object || !header.TryGetProperty("name", out var n) ||
+                        n.ValueKind != JsonValueKind.String) return false;
+                    var name = n.GetString()!;
+                    if (!GmailReader.Clean(name, 256, false) || name.Any(char.IsWhiteSpace)) return false;
+                    if (name.Equals("Content-Disposition", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (sawDisposition || !string.Equals(Unfold(header)?.Trim(), "inline", StringComparison.OrdinalIgnoreCase)) return false;
+                        sawDisposition = true;
+                    }
+                    if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // MIME parameters can be incompatible with the HTTP header parser.
+                        // Still require an unambiguous media type and exclude named parts.
+                        if (sawType || Unfold(header) is not { } value || value.Contains("name", StringComparison.OrdinalIgnoreCase) ||
+                            !value.Split(';', 2)[0].Trim().Equals(mime, StringComparison.OrdinalIgnoreCase)) return false;
+                        sawType = true;
+                    }
+                }
+            }
+            if (!part.TryGetProperty("parts", out var children))
+                return mime.Equals("text/plain", StringComparison.OrdinalIgnoreCase) || mime.Equals("text/html", StringComparison.OrdinalIgnoreCase);
+            if (!mime.StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) || mime.Length is <= 10 or > 256 ||
+                !GmailReader.Clean(mime, 256, false) || children.ValueKind != JsonValueKind.Array ||
+                children.GetArrayLength() == 0 || children.GetArrayLength() > remaining) return false;
+            foreach (var child in children.EnumerateArray()) if (!Check(child, depth + 1)) return false;
+            return true;
+        }
+        return Check(root, 0);
+    }
 
     public static CloudBody Read(JsonElement root, CancellationToken ct)
     {
         // Only parsed inline text is eligible. Never resolve attachment IDs or interpret HTML.
         CloudBody? html = null;
         int remaining = MaxParts;
-        bool invalidData = false;
-        var result = Visit(root, 0, ref remaining, ref html, ref invalidData, ct) ?? html;
-        if (result == null && invalidData) throw GmailReader.InvalidResponse();
-        return result ?? Unavailable;
+        var issue = BodyIssue.NoText;
+        var result = Visit(root, 0, ref remaining, ref html, ref issue, ct) ?? html;
+        if (result == null && issue == BodyIssue.Malformed) throw GmailReader.InvalidResponse();
+        return result ?? Unavailable with { Issue = issue };
     }
 
     private static CloudBody? Visit(JsonElement part, int depth, ref int remaining, ref CloudBody? html,
-        ref bool invalidData, CancellationToken ct)
+        ref BodyIssue issue, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (--remaining < 0 || depth > MaxDepth || part.ValueKind != JsonValueKind.Object)
@@ -31,9 +80,16 @@ internal static class MimeBody
         bool hasBody = part.TryGetProperty("body", out var body);
         if (hasBody && (body.ValueKind != JsonValueKind.Object ||
             (body.TryGetProperty("attachmentId", out var attachment) && !string.IsNullOrEmpty(attachment.GetString()))))
+        {
+            if (issue == BodyIssue.NoText) issue = BodyIssue.External;
             return null;
+        }
         string mime = GmailReader.Field(part, "mimeType", 256);
-        if (!PartHeaders(part, mime, out var charset)) return null;
+        if (!PartHeaders(part, mime, out var charset))
+        {
+            if (issue == BodyIssue.NoText) issue = BodyIssue.Headers;
+            return null;
+        }
         if (mime.StartsWith("multipart/", StringComparison.OrdinalIgnoreCase))
         {
             if (!part.TryGetProperty("parts", out var children)) return null;
@@ -41,7 +97,7 @@ internal static class MimeBody
                 throw GmailReader.InvalidResponse();
             foreach (var child in children.EnumerateArray())
             {
-                var plain = Visit(child, depth + 1, ref remaining, ref html, ref invalidData, ct);
+                var plain = Visit(child, depth + 1, ref remaining, ref html, ref issue, ct);
                 if (plain is not null) return plain;
             }
             return null;
@@ -54,14 +110,15 @@ internal static class MimeBody
         if (!body.TryGetProperty("size", out var sz) || sz.ValueKind != JsonValueKind.Number ||
             !sz.TryGetInt32(out int size) || size < 0)
         {
-            invalidData = true;
+            issue = BodyIssue.Malformed;
             return null;
         }
-        if (size > MaxTextBytes) return null; // Never present an incomplete prefix as the body.
+        if (size > MaxTextBytes) { issue = BodyIssue.TooLarge; return null; }
         byte[] bytes;
         try { bytes = Decode(data.GetString()!, size); }
-        catch (GmailReadException) { invalidData = true; return null; }
+        catch (GmailReadException) { issue = BodyIssue.Malformed; return null; }
         string? text = Text(bytes, charset);
+        if (text == null && issue != BodyIssue.Malformed) issue = BodyIssue.Encoding;
         if (string.IsNullOrWhiteSpace(text)) return null;
         var chosen = new CloudBody(text, isHtml);
         if (!isHtml) return chosen;
@@ -107,7 +164,7 @@ internal static class MimeBody
     {
         if (!header.TryGetProperty("value", out var field) || field.ValueKind != JsonValueKind.String ||
             field.GetString() is not { Length: > 0 and <= 8192 } value) return null;
-        value = value.Replace("\r\n\t", " ").Replace("\r\n ", " ").Replace('\t', ' ');
+        value = value.Replace("\r\n", "\n").Replace("\n\t", " ").Replace("\n ", " ").Replace('\t', ' ');
         return GmailReader.Clean(value, 8192, false) ? value : null;
     }
 
@@ -117,7 +174,7 @@ internal static class MimeBody
         item.Name.Equals("name", StringComparison.OrdinalIgnoreCase) ||
         item.Name.StartsWith("name*", StringComparison.OrdinalIgnoreCase);
 
-    private static byte[] Decode(string s, int size)
+    internal static byte[] Decode(string s, int size)
     {
         int padded = ((size + 2) / 3) * 4, unpadded = (size * 8 + 5) / 6;
         if (s.Length != padded && s.Length != unpadded) throw GmailReader.InvalidResponse();
