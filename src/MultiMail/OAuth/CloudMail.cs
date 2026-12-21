@@ -20,6 +20,17 @@ internal interface ISessions
 
 internal sealed class CloudMail(DesktopOAuth oauth, ISessions sessions, ICloudReader google, ICloudReader microsoft) : IDisposable
 {
+    public static CloudMail Create(IVault vault) => new(new DesktopOAuth(), new CloudSessions(vault),
+        new GoogleInbox(new Core.Gmail.GmailReader()), new MicrosoftInbox(new Core.Graph.GraphReader()));
+
+    internal static TimeSpan RetryAfter(Exception? error) => (error switch
+    {
+        Core.Gmail.GmailReadException gmail => gmail.RetryAfter,
+        Core.Graph.GraphReadException graph => graph.RetryAfter,
+        OAuthException oauth => oauth.RetryAfter,
+        _ => null
+    }) ?? TimeSpan.Zero;
+
     private ICloudReader Reader(Service provider) => provider switch
     {
         Service.Google => google, Service.Microsoft => microsoft, _ => throw new InvalidDataException()
@@ -50,10 +61,11 @@ internal sealed class CloudMail(DesktopOAuth oauth, ISessions sessions, ICloudRe
             if (current != null && !current.SameEndpoint(identified)) throw new OAuthException(OAuthError.WrongAccount);
             if (current == null && profile.Items.Any(identified.SameEndpoint)) throw new OAuthException(OAuthError.Duplicate);
             var a = current ?? identified;
-            return (a, await reader.InboxAsync(a, grant.Access, null, ct));
+            var page = await reader.InboxAsync(a, grant.Access, null, ct);
+            ct.ThrowIfCancellationRequested();
+            await profile.LinkCloudAsync(a, current != null, () => sessions.LinkAsync(a, grant, ct));
+            return (a, page);
         }, ct);
-        ct.ThrowIfCancellationRequested();
-        await profile.LinkCloudAsync(account, current != null, () => sessions.LinkAsync(account, grant, ct));
         return (account, page);
     }
 

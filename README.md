@@ -7,7 +7,7 @@
 
 Cliente de correo multicuenta para Linux y Windows en desarrollo con .NET 10, Avalonia y SQLite.
 
-La versión experimental para Linux permite vincular hasta 100 cuentas IMAP con TLS implícito. Muestra los últimos 50 mensajes de Recibidos por cuenta en una bandeja unificada. Podés filtrar por cuenta, remitente, asunto y estado de lectura. Solo descarga el texto al abrir un correo y conserva el estado de lectura en el servidor.
+La versión experimental para Linux permite vincular hasta 100 cuentas entre Gmail, Outlook y Hotmail personales e IMAP con TLS implícito. Muestra hasta 50 mensajes recientes de Recibidos por cuenta en una bandeja unificada. Podés filtrar por cuenta, remitente, asunto y estado de lectura. Descarga el texto al abrir un correo y conserva el estado de lectura en el servidor.
 
 ![Cuentas de demostración y panel de detalle](.github/images/cuentas.png)
 
@@ -27,29 +27,49 @@ En **Cuentas → Personalizar** podés cambiar la portada, asignar un alias loca
 
 ## Conectar cuentas en Linux
 
-Además de los requisitos de la demostración, necesitás `/usr/bin/secret-tool` (`libsecret-tools` en Ubuntu) y un llavero desbloqueado compatible con Secret Service.
+Además de los requisitos de la demostración, necesitás `/usr/bin/secret-tool`, `/usr/bin/gdbus` (`libsecret-tools` y `libglib2.0-bin` en Ubuntu) y un llavero desbloqueado compatible con Secret Service.
 
 ```sh
 dotnet run -c Release --project src/MultiMail -p:NuGetLockFilePath=obj/dev.lock.json
 ```
 
-En **Agregar cuenta**, elegí Yahoo Mail u otro servidor IMAP. Confirmá el servidor y el puerto con tu proveedor (habitualmente 993) antes de ingresar una contraseña de aplicación. La aplicación verifica el certificado TLS y el acceso a Recibidos antes de guardar la clave en el llavero. El perfil local (`$XDG_DATA_HOME/MultiMail`, normalmente `~/.local/share/MultiMail`) registra el identificador, usuario, servidor, puerto y estado de cada cuenta.
+En **Agregar cuenta**, elegí el proveedor. Gmail y Microsoft requieren [configurar OAuth](#gmail-outlook-y-hotmail). Para Yahoo Mail u otro servidor IMAP, confirmá el servidor y el puerto con tu proveedor (habitualmente 993) antes de ingresar una contraseña de aplicación. La aplicación verifica el certificado TLS y el acceso a Recibidos antes de guardar la clave en el llavero. Si Yahoo no permite generar esa contraseña, esta versión todavía no puede vincular la cuenta.
+
+El perfil local (`$XDG_DATA_HOME/MultiMail`, normalmente `~/.local/share/MultiMail`) registra el identificador, usuario, servidor, puerto, estado y, para OAuth, el identificador del cliente. Las versiones anteriores que solo admiten IMAP no pueden abrir un perfil que ya contenga cuentas OAuth. Para probar esta rama con un perfil separado, iniciá la aplicación con `XDG_DATA_HOME="$HOME/.local/share/bundle-mail-preview"` y usá el subdirectorio `MultiMail` de esa ruta.
 
 **Privacidad local:** `mail.sqlite` guarda sin cifrar las cabeceras consultadas y el texto de los mensajes abiertos que se pueda conservar. Solo el usuario del perfil tiene permisos de acceso. Al iniciar se recuperan hasta 50 cabeceras de Recibidos por cuenta. El presupuesto lógico de 128 MiB excluye índices, páginas y archivos temporales de SQLite. Al agotarse, se descartan primero los textos menos usados y después las cabeceras más antiguas.
 
-Seleccioná una cuenta para abrir el menú de carpetas sobre la lista. Las flechas recorren páginas de hasta 50 correos. La búsqueda por asunto o remitente abarca las cabeceras guardadas de la carpeta actual, incluidas las páginas que ya consultaste. En la bandeja unificada busca en Recibidos de todas las cuentas. Los cambios del servidor en páginas antiguas pueden tardar en reflejarse hasta que vuelvas a consultarlas. El orden se aplica dentro de cada página.
+Seleccioná una cuenta para recorrer páginas de hasta 50 correos con las flechas. En IMAP también podés elegir la carpeta sobre la lista. La búsqueda por asunto o remitente abarca las cabeceras guardadas de la carpeta actual, incluidas las páginas que ya consultaste. En la bandeja unificada busca en Recibidos de todas las cuentas. El orden se aplica dentro de cada página. La búsqueda local puede conservar mensajes eliminados o movidos en el servidor, en particular con los proveedores OAuth, que aún no sincronizan bajas.
 
 Las consultas se escalonan cada cuatro minutos mientras la ventana esté abierta, incluso minimizada. Al reiniciar, la primera revisión de algunas cuentas puede tardar hasta un ciclo. **Actualizar** o **F5** consulta la cuenta seleccionada o, en la bandeja unificada, todas las cuentas activas. Desde **Cuentas** podés reintentar una consulta en pausa, **Cambiar clave** o **Desvincular** la cuenta. Desvincular elimina la configuración y la clave locales sin borrar mensajes del servidor ni revocar la contraseña en el proveedor.
 
-El lector prefiere texto plano y convierte HTML a texto sin cargar recursos externos. Admite partes de hasta 1 MiB y muestra hasta 100 000 caracteres. Para un mensaje en caché, pulsá **Consultar adjuntos en el servidor**. Se muestran hasta 100 adjuntos y se guardan individualmente en la carpeta que elijas, sin sobrescribir archivos ni abrirlos. El límite por archivo es de 8 MiB decodificados y 12 MiB de transferencia codificada. Las descargas quedan fuera del perfil y se conservan al desvincular la cuenta.
+El lector prefiere texto plano y convierte HTML a texto sin cargar recursos externos. Muestra hasta 100 000 unidades UTF-16. El límite de entrada es de 1 MiB, con un máximo de 512 KiB por parte de texto decodificada en Gmail. Los cuerpos grandes o almacenados como adjuntos pueden quedar fuera de la vista previa.
+
+**Adjuntos IMAP:** para un mensaje en caché, pulsá **Consultar adjuntos en el servidor**. Se muestran hasta 100 adjuntos y se guardan individualmente en la carpeta que elijas, sin sobrescribir archivos ni abrirlos. El límite por archivo es de 8 MiB decodificados y 12 MiB de transferencia codificada. Las descargas quedan fuera del perfil y se conservan al desvincular la cuenta.
 
 La validación automatizada usa un servidor local con datos ficticios. Quedan pendientes la verificación con proveedores externos, envío y Windows.
 
-### Acceso con Google y Microsoft en desarrollo
+### Gmail, Outlook y Hotmail
 
-La rama experimental incluye el flujo OAuth de escritorio con PKCE, retorno al equipo local y pruebas con proveedores simulados. **Continuar en el navegador** permanece deshabilitado mientras falten los módulos de acceso o el registro local de la aplicación. No ingreses tu contraseña habitual de Google o Microsoft en el formulario IMAP.
+Esta rama admite Recibidos, paginación y lectura mediante Gmail API y Microsoft Graph. La validación se hizo con proveedores simulados. Todavía faltan otras carpetas y la descarga de adjuntos para estos proveedores. No ingreses tu contraseña habitual de Google o Microsoft en el formulario IMAP.
 
-El registro previsto para Google es un cliente de escritorio con Gmail API y `gmail.readonly`. Para las cuentas personales de Outlook y Hotmail se usa Microsoft Graph con `Mail.Read`, `User.Read` para identificar la cuenta y `offline_access` para renovar el acceso. El navegador vuelve a `127.0.0.1` para Google o `localhost` para Microsoft, con un puerto temporal. Las pruebas automatizadas nunca necesitan registros ni cuentas reales.
+1. **Google:** en [Google Cloud](https://console.cloud.google.com/), habilitá Gmail API, configurá la pantalla de consentimiento y creá un [cliente OAuth de escritorio](https://developers.google.com/identity/protocols/oauth2/native-app). El permiso solicitado es `https://www.googleapis.com/auth/gmail.readonly`, con acceso sin conexión. Si la aplicación externa está en modo de prueba, agregá las direcciones como usuarios de prueba. En ese modo el permiso de renovación puede expirar a los siete días.
+2. **Microsoft:** en [Microsoft Entra](https://entra.microsoft.com/), registrá una aplicación para cuentas personales de Microsoft. En **Autenticación**, agregá la plataforma de aplicaciones móviles y de escritorio con `http://localhost`. Configurá los permisos delegados de Microsoft Graph `Mail.Read`, `User.Read` (identificar la cuenta) y `offline_access`. Usá el identificador de aplicación (cliente). Este flujo de cliente público no usa secreto de Microsoft.
+3. Creá `oauth.local.json` en el perfil local, con permisos `600` (`chmod 600 oauth.local.json` desde ese directorio). Reemplazá los valores del ejemplo. Podés omitir el proveedor que no uses y el campo `client_secret` si Google no lo emite. Mantené el archivo fuera del repositorio y no compartas sus valores.
+
+```json
+{
+  "google": {
+    "client_id": "ID-DE-ESCRITORIO.apps.googleusercontent.com",
+    "client_secret": "SECRETO-DEL-CLIENTE-DE-ESCRITORIO"
+  },
+  "microsoft": { "client_id": "ID-DE-APLICACION-EN-FORMATO-UUID" }
+}
+```
+
+En **Agregar cuenta**, elegí el proveedor y pulsá **Continuar en el navegador**. La opción se habilita al encontrar una configuración válida. El navegador vuelve al equipo mediante `127.0.0.1` (Google) o `localhost` (Microsoft) con un puerto temporal y PKCE. Comprobá la cuenta y los permisos en la pantalla del proveedor.
+
+El token de acceso se mantiene en memoria. El de renovación se guarda en el llavero, asociado al proveedor, la aplicación y la cuenta. Si el permiso vence o se revoca, elegí **Cuentas → Volver a autorizar** con la dirección original. **Desvincular** quita los datos locales; para revocar también el permiso, usá la configuración de seguridad del proveedor.
 
 ## Compilación nativa para Linux x64
 
@@ -63,7 +83,7 @@ dotnet publish src/MultiMail -c Release -r linux-x64 -p:PublishAot=true --no-res
 
 ## Pruebas
 
-Para verificar la conexión en Linux se necesitan Python 3, OpenSSL, `dbus-run-session`, `gnome-keyring-daemon` y `secret-tool`. El servidor escucha en `127.0.0.1` y las pruebas crean un certificado y un llavero temporales. `--check-ui` comprueba la bienvenida, el diálogo de vinculación, las cuentas, los filtros y la lectura con datos ficticios.
+Para verificar la conexión en Linux se necesitan Python 3, OpenSSL, `dbus-run-session`, `gnome-keyring-daemon`, `gdbus` y `secret-tool`. El servidor IMAP escucha en `127.0.0.1`. Las pruebas usan respuestas HTTP simuladas, un certificado y un llavero temporales, sin cuentas ni registros OAuth reales. `--check-ui` comprueba la bienvenida, el diálogo de vinculación, las cuentas, los filtros y la lectura con datos ficticios.
 
 ```sh
 ./artifacts/app/BundleMail --check-ui

@@ -211,6 +211,7 @@ try
     if (args is ["--imap", var port, "untrusted"]) await Imap(int.Parse(port), true, directory.FullName);
     else if (args is ["--isolated-vault", var localPort] && Environment.GetEnvironmentVariable("MM_ISOLATED_KEYRING") == "yes")
     {
+        await BrowserTests.IsolatedAsync(directory.FullName);
         await Profiles(directory.FullName, new LinuxVault());
         await Imap(int.Parse(localPort), false, directory.FullName);
     }

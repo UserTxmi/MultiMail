@@ -281,7 +281,7 @@ internal sealed partial class MainWindow : Window
         }
         catch (Exception ex) { error = ex; }
         running.Remove(a.Id);
-        if (!queue.TryComplete(turn, clock.Elapsed) || stop.IsCancellationRequested)
+        if (!queue.TryComplete(turn, clock.Elapsed, CloudMail.RetryAfter(error)) || stop.IsCancellationRequested)
         {
             if (!closed.IsCancellationRequested) Reload();
             return;

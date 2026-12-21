@@ -6,6 +6,7 @@ using MultiMail.Core.Scheduling;
 using MultiMail.Core.Imap;
 using MultiMail.Folders;
 using MultiMail.MessageContent;
+using MultiMail.OAuth;
 
 namespace MultiMail;
 
@@ -15,8 +16,10 @@ internal sealed record Letter(Account Account, uint Validity, uint Uid, DateTime
 internal sealed record MailPage(uint Validity, int Total, Letter[] Letters, string? NextCursor = null);
 internal sealed record MessageView(string Text, AttachmentInfo[] Attachments, bool Cacheable);
 
-internal sealed class NetworkBudget
+internal sealed class NetworkBudget(TimeProvider? time = null)
 {
+    private readonly TimeProvider clock = time ?? TimeProvider.System;
+    private readonly Dictionary<Guid, (long Start, TimeSpan Delay)> deferred = new();
     // Manual reads and link validation share the scheduled checks' network budget.
     private readonly SemaphoreSlim global = new(InboxScheduler.MaxActive);
     private readonly Dictionary<string, SemaphoreSlim> providers = new(StringComparer.OrdinalIgnoreCase);
@@ -43,7 +46,23 @@ internal sealed class NetworkBudget
                 acquired++;
             }
             cancellation.ThrowIfCancellationRequested();
-            return await run();
+            // A page turn or message open must respect a delay returned by a background sync and vice versa.
+            lock (providers)
+            {
+                if (deferred.TryGetValue(account.Id, out var wait))
+                {
+                    var remaining = wait.Delay - clock.GetElapsedTime(wait.Start);
+                    if (remaining > TimeSpan.Zero) throw new OAuthException(OAuthError.Unavailable, retryAfter: remaining);
+                    deferred.Remove(account.Id);
+                }
+            }
+            try { return await run(); }
+            catch (Exception error)
+            {
+                var delay = CloudMail.RetryAfter(error);
+                if (delay > TimeSpan.Zero) lock (providers) deferred[account.Id] = (clock.GetTimestamp(), delay);
+                throw;
+            }
         }
         finally
         {

@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Text;
 using MultiMail;
 using MultiMail.OAuth;
+using MultiMail.Core.Gmail;
+using MultiMail.Core.Graph;
 
 internal static class BrowserTests
 {
@@ -11,12 +13,15 @@ internal static class BrowserTests
         public readonly List<(string Url, Dictionary<string,string> Form)> Requests = [];
         public string Reply = "";
         public HttpStatusCode Status = HttpStatusCode.OK;
+        public TimeSpan? RetryAfter;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.Method != HttpMethod.Post || request.Content?.Headers.ContentType?.MediaType != "application/x-www-form-urlencoded")
                 throw new InvalidOperationException();
             Requests.Add((request.RequestUri!.AbsoluteUri, Decode(await request.Content.ReadAsStringAsync(ct))));
-            return new HttpResponseMessage(Status) { Content = new StringContent(Reply) };
+            var response = new HttpResponseMessage(Status) { Content = new StringContent(Reply) };
+            if (RetryAfter.HasValue) response.Headers.RetryAfter = new(RetryAfter.Value);
+            return response;
         }
     }
 
@@ -116,7 +121,179 @@ internal static class BrowserTests
             Console.WriteLine($"PASS {service}: local callback, PKCE, code exchange, refresh, errors, denial and cancellation");
         }
         await CheckWorkspaceAsync(directory, browser, ct);
+        await CheckBudgetAsync(directory, ct);
         File.Delete(path);
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        public long Seconds;
+        public override long TimestampFrequency => 1;
+        public override long GetTimestamp() => Seconds;
+    }
+
+    private static async Task CheckBudgetAsync(string directory, CancellationToken ct)
+    {
+        var clock = new Clock();
+        var budget = new NetworkBudget(clock);
+        var client = DesktopClient.Load(directory, Service.Google)!;
+        var accounts = Enumerable.Range(0, 100).Select(n => Account.Cloud($"a{n}@example.invalid",
+            n % 2 == 0 ? client : DesktopClient.Load(directory, Service.Microsoft)!)).ToArray();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var active = new HashSet<Guid>();
+        int google = 0, microsoft = 0;
+        var work = accounts.Concat(accounts).Select(a => budget.RunAsync(a, async () =>
+        {
+            lock (active)
+            {
+                Check(active.Add(a.Id) && active.Count <= 6);
+                if (a.Provider == Service.Google) Check(++google <= 3); else Check(++microsoft <= 3);
+            }
+            await gate.Task.WaitAsync(ct);
+            lock (active)
+            {
+                Check(active.Remove(a.Id));
+                if (a.Provider == Service.Google) google--; else microsoft--;
+            }
+            return true;
+        }, ct)).ToArray();
+        Check(active.Count == 6 && google == 3 && microsoft == 3);
+        gate.SetResult();
+        await Task.WhenAll(work);
+        var auth = new Mock { Status = HttpStatusCode.TooManyRequests, RetryAfter = TimeSpan.FromSeconds(90) };
+        var sessions = new CloudSessions(new MemoryVault());
+        var account = accounts[0];
+        await sessions.LinkAsync(account, new Grant("first", "fixture", DateTimeOffset.UtcNow.AddMinutes(10)), ct);
+        await sessions.InvalidateAsync(account, ct);
+        using var cloud = new CloudMail(new DesktopOAuth(auth, _ => throw new InvalidOperationException()), sessions,
+            new GoogleInbox(new GmailReader(new MailHandler(true), 1)), new MicrosoftInbox(new GraphReader(new MailHandler(false))));
+        foreach (var elapsed in new[] { 0, 20, 89 })
+        {
+            clock.Seconds = elapsed;
+            try { await cloud.InboxAsync(directory, budget, account, null, ct); throw new InvalidOperationException(); }
+            catch (OAuthException ex) when (ex.RetryAfter == TimeSpan.FromSeconds(90 - elapsed)) { }
+        }
+        Check(auth.Requests.Count == 1 && await budget.RunAsync(accounts[2], () => Task.FromResult(true), ct));
+        clock.Seconds = 90;
+        auth.Status = HttpStatusCode.OK;
+        auth.Reply = """{"token_type":"Bearer","access_token":"first","expires_in":3600}""";
+        Check((await cloud.InboxAsync(directory, budget, account, null, ct)).Letters.Length == 1 && auth.Requests.Count == 2);
+        Console.WriteLine("PASS 100 accounts, shared 6/3/1 network limits, per-account Retry-After and recovery");
+    }
+
+    private sealed class MailHandler(bool google) : HttpMessageHandler
+    {
+        public string Expected = "first";
+        public bool Unauthorized;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var uri = request.RequestUri!;
+            Check(request.Method == HttpMethod.Get && uri.Scheme == "https" &&
+                uri.Host == (google ? "gmail.googleapis.com" : "graph.microsoft.com") &&
+                request.Headers.Authorization?.Parameter == Expected);
+            if (Unauthorized)
+            {
+                Unauthorized = false;
+                Expected = "second";
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
+            }
+            var json = uri.AbsolutePath switch
+            {
+                "/gmail/v1/users/me/profile" => """{"emailAddress":"mail@example.invalid"}""",
+                "/gmail/v1/users/me/messages" => """{"messages":[{"id":"001"}]}""",
+                "/gmail/v1/users/me/messages/001" when uri.Query.Contains("format=metadata") =>
+                    """{"id":"001","internalDate":"1700000000000","labelIds":["UNREAD"],"payload":{"headers":[{"name":"Subject","value":"Test"}]}}""",
+                "/gmail/v1/users/me/messages/001" => """{"id":"001","payload":{"mimeType":"text/plain","body":{"data":"SGVsbG8","size":5}}}""",
+                "/v1.0/me" => """{"mail":"mail@example.invalid"}""",
+                "/v1.0/me/mailFolders/inbox/messages" =>
+                    """{"value":[{"id":"001","receivedDateTime":"2025-01-01T00:00:00Z","from":{"emailAddress":{"address":"from@example.invalid"}},"subject":"Test","isRead":false}]}""",
+                "/v1.0/me/messages/001" => """{"body":{"contentType":"html","content":"<div>Hello</div><img src='https://example.invalid/track'>"}}""",
+                _ => throw new InvalidOperationException()
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
+        }
+    }
+
+    public static async Task IsolatedAsync(string directory)
+    {
+        if (!OperatingSystem.IsLinux() || Environment.GetEnvironmentVariable("MM_ISOLATED_KEYRING") != "yes")
+            throw new InvalidOperationException();
+        var file = Path.Combine(directory, "oauth.local.json");
+        File.WriteAllText(file, """
+            {"google":{"client_id":"123-test.apps.googleusercontent.com"},
+             "microsoft":{"client_id":"b2a75a2a-f819-421d-9366-ea069363ea5e"}}
+            """);
+        File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var ct = timeout.Token;
+        using var browser = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
+        var budget = new NetworkBudget();
+        Uri address = null!;
+        Accounts Open(Mock token, MailHandler gmail, MailHandler graph)
+        {
+            var vault = new LinuxVault();
+            return new Accounts(directory, vault, new CloudMail(new DesktopOAuth(token, uri => address = uri),
+                new CloudSessions(vault), new GoogleInbox(new GmailReader(gmail, 1)), new MicrosoftInbox(new GraphReader(graph))));
+        }
+        foreach (var service in new[] { Service.Google, Service.Microsoft })
+        {
+            var vault = new LinuxVault();
+            var auth = new Mock { Reply = """{"token_type":"Bearer","access_token":"first","refresh_token":"fixture-one","expires_in":3600}""" };
+            Account a;
+            using (var profile = Open(auth, new(true), new(false)))
+            {
+                var pending = profile.Cloud!.LinkAsync(profile, budget, service, null, ct);
+                var query = Decode(address.Query[1..]);
+                using var reply = await browser.GetAsync(query["redirect_uri"] + "?state=" + query["state"] + "&code=fixture", ct);
+                var (account, page) = await pending;
+                a = account;
+                var m = page.Letters.Single();
+                Check(m is { RemoteId: "001", Subject: "Test", Unread: true } && m.Account == a);
+                var view = await profile.Cloud.ViewAsync(directory, budget, m, ct);
+                Check(view.Text.Trim() == "Hello" && auth.Requests.Count == 1);
+                await profile.Mail.StoreAsync(a, "INBOX", page, 0, ct);
+                await profile.Mail.SaveBodyAsync(m, view.Text, ct);
+                var secret = await vault.ReadAsync(a.Id, ct);
+                Check(secret.StartsWith("oauth:v1\t") && secret.Contains("fixture-one") && !secret.Contains("first"));
+            }
+            var token = new Mock { Reply = """{"token_type":"Bearer","access_token":"second","refresh_token":"fixture-two","expires_in":3600}""" };
+            using (var profile = Open(token, new(true) { Expected = "second" }, new(false) { Expected = "second" }))
+            {
+                Check(profile.Items.Single() == a);
+                var cached = (await profile.Mail.FindAsync([a], a, "INBOX", "Test", true, 50, 0, ct)).Single();
+                Check((await profile.Mail.BodyAsync(cached, ct))?.Trim() == "Hello");
+                Check(await profile.Mail.BodyAsync(cached with { Account = a with { ClientId = "changed" } }, ct) == null);
+                try { await profile.Cloud!.InboxAsync(directory, budget, a with { ClientId = "changed" }, null, ct); throw new InvalidOperationException(); }
+                catch (OAuthException e) when (e.Reason == OAuthError.Configuration) { }
+                Check(token.Requests.Count == 0);
+                await profile.Cloud!.InboxAsync(directory, budget, a, null, ct);
+                Check(token.Requests.Single().Form["refresh_token"] == "fixture-one");
+                var rotated = await vault.ReadAsync(a.Id, ct);
+                Check(rotated.Contains("fixture-two") && !rotated.Contains("fixture-one") && !rotated.Contains("second"));
+            }
+            var retry = new Mock { Reply = """{"token_type":"Bearer","access_token":"second","expires_in":3600}""" };
+            using (var profile = Open(retry, new(true) { Expected = "second", Unauthorized = true }, new(false) { Expected = "second", Unauthorized = true }))
+            {
+                await profile.Cloud!.InboxAsync(directory, budget, a, null, ct);
+                Check(retry.Requests.Count == 2 && retry.Requests.All(x => x.Form["refresh_token"] == "fixture-two"));
+            }
+            var reject = new Mock { Status = HttpStatusCode.ServiceUnavailable, Reply = """{"error":"invalid_grant"}""" };
+            using (var profile = Open(reject, new(true), new(false)))
+            {
+                foreach (var expected in new[] { OAuthError.Unavailable, OAuthError.Relink, OAuthError.Relink })
+                {
+                    try { await profile.Cloud!.InboxAsync(directory, budget, a, null, ct); throw new InvalidOperationException(); }
+                    catch (OAuthException e) when (e.Reason == expected) { }
+                    reject.Status = HttpStatusCode.BadRequest;
+                }
+                Check(reject.Requests.Count == 2 && (await vault.ReadAsync(a.Id, ct)).Contains("fixture-two"));
+                await profile.RemoveAsync(a, ct);
+                try { await vault.ReadAsync(a.Id, ct); throw new InvalidOperationException(); }
+                catch (KeyNotFoundException) { }
+            }
+            Console.WriteLine($"PASS {service}: simulated API, isolated Secret Service, restart, rotation, 401, temporary error, revoked grant and removal");
+        }
+        File.Delete(file);
     }
 
     private sealed class Sessions : ISessions

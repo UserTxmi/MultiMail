@@ -15,9 +15,11 @@ internal sealed class Grant(string access, string? refresh, DateTimeOffset expir
 }
 
 internal enum OAuthError { Denied, Relink, Configuration, Unavailable, InvalidResponse, WrongAccount, Duplicate }
-internal sealed class OAuthException(OAuthError reason) : Exception("OAuth: " + reason)
+internal sealed class OAuthException(OAuthError reason, bool invalidGrant = false, TimeSpan? retryAfter = null) : Exception("OAuth: " + reason)
 {
     public OAuthError Reason { get; } = reason;
+    public bool InvalidGrant { get; } = invalidGrant;
+    public TimeSpan? RetryAfter { get; } = retryAfter;
 }
 
 internal sealed class DesktopOAuth : IDisposable
@@ -89,7 +91,12 @@ internal sealed class DesktopOAuth : IDisposable
         {
             using var form = new FormUrlEncodedContent(fields);
             using var response = await http.PostAsync(client.Token, form, ct);
-            if ((int)response.StatusCode is >= 500 or 429) throw new OAuthException(OAuthError.Unavailable);
+            if ((int)response.StatusCode is >= 500 or 429)
+            {
+                var retry = response.Headers.RetryAfter;
+                var delay = retry?.Delta ?? (retry?.Date - DateTimeOffset.UtcNow);
+                throw new OAuthException(OAuthError.Unavailable, retryAfter: delay > TimeSpan.Zero ? delay : null);
+            }
             using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct),
                 new JsonDocumentOptions { MaxDepth = 8, AllowDuplicateProperties = false });
             var root = json.RootElement;
@@ -100,7 +107,7 @@ internal sealed class DesktopOAuth : IDisposable
                     "invalid_grant" or "interaction_required" or "login_required" => OAuthError.Relink,
                     "unauthorized_client" or "invalid_client" or "invalid_scope" => OAuthError.Configuration,
                     "access_denied" => OAuthError.Denied, _ => OAuthError.Unavailable
-                });
+                }, response.StatusCode == HttpStatusCode.BadRequest && Get("error") == "invalid_grant");
             var access = Get("access_token");
             var refresh = Get("refresh_token");
             if (!Valid(access) || !string.Equals(Get("token_type"), "Bearer", StringComparison.OrdinalIgnoreCase) ||

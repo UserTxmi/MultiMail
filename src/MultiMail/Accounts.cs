@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using MultiMail.Core.Accounts;
+using MultiMail.Core.Sessions;
 using MultiMail.OAuth;
 
 namespace MultiMail;
@@ -52,18 +53,45 @@ internal sealed record Account(Guid Id, string User, string Host, int Port, bool
 [JsonSerializable(typeof(Account[]))]
 internal partial class ProfileJson : JsonSerializerContext;
 
-internal interface IVault
-{
-    Task StoreAsync(Guid id, string secret, CancellationToken ct);
-    Task<string> ReadAsync(Guid id, CancellationToken ct);
-    Task DeleteAsync(Guid id, CancellationToken ct);
-}
+internal interface IVault : ITokenVault;
 
 internal sealed class LinuxVault : IVault
 {
     private readonly SecretToolVault service = new();
     public Task StoreAsync(Guid id, string secret, CancellationToken ct) => service.StoreAsync(id, secret, ct);
-    public Task<string> ReadAsync(Guid id, CancellationToken ct) => service.ReadAsync(id, ct);
+    public async Task<string> ReadAsync(Guid id, CancellationToken ct)
+    {
+        try { return await service.ReadAsync(id, ct); }
+        catch (InvalidOperationException)
+        {
+            if (await MissingAsync(id, ct)) throw new KeyNotFoundException();
+            throw new VaultException();
+        }
+    }
+
+    // secret-tool lookup conflates absence with failure. Confirm that both unlocked and
+    // locked object lists are empty before allowing creation of a new OAuth credential.
+    private static async Task<bool> MissingAsync(Guid id, CancellationToken ct)
+    {
+        var info = new System.Diagnostics.ProcessStartInfo("/usr/bin/gdbus")
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+            ArgumentList = { "call", "--session", "--timeout", "5", "--dest", "org.freedesktop.secrets",
+                "--object-path", "/org/freedesktop/secrets", "--method", "org.freedesktop.Secret.Service.SearchItems",
+                $"{{'application':'MultiMail','account':'{id:D}'}}" }
+        };
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
+        using var process = System.Diagnostics.Process.Start(info) ?? throw new VaultException();
+        try
+        {
+            var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            await Task.WhenAll(output, process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token),
+                process.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
+            return process.ExitCode == 0 && (await output).Trim() == "(@ao [], @ao [])";
+        }
+        finally { if (!process.HasExited) process.Kill(); }
+    }
     public Task DeleteAsync(Guid id, CancellationToken ct) => service.DeleteAsync(id, ct);
 }
 

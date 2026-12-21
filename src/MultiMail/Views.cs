@@ -130,10 +130,11 @@ internal static class Views
         OAuthException { Reason: OAuthError.Denied } => "No se autorizó el acceso de lectura a la cuenta.",
         OAuthException { Reason: OAuthError.Relink } => "Volvé a autorizar esta cuenta desde Cuentas.",
         OAuthException { Reason: OAuthError.InvalidResponse } => "El proveedor devolvió una respuesta no válida.",
+        OAuthException { RetryAfter: not null } => "El proveedor pidió esperar antes de volver a consultar.",
         OAuthException => "No se pudo completar el acceso. Revisá el navegador y la conexión.",
         HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests } => "El proveedor limitó temporalmente las consultas.",
         HttpRequestException => "No se pudo consultar el correo. Revisá tu conexión y los permisos de la cuenta.",
-        VaultException => "Verificá que el llavero de Linux esté desbloqueado y secret-tool instalado.",
+        VaultException => "Verificá que el llavero de Linux esté desbloqueado y que estén instalados secret-tool y gdbus.",
         MailKit.Security.AuthenticationException => "El servidor rechazó el acceso. Verificá el usuario y la contraseña de aplicación.",
         MailKit.Security.SslHandshakeException or System.Security.Authentication.AuthenticationException =>
             "No se pudo validar la conexión TLS. Verificá el servidor, puerto y certificado.",

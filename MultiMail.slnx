@@ -4,6 +4,9 @@
   <Project Path="lab/MultiMail.Lab/MultiMail.Lab.csproj" />
   <Project Path="tests/Inbox/Inbox.Tests.csproj" />
   <Project Path="tests/Connection/MultiMail.ConnectionTests.csproj" />
+  <Project Path="tests/Gmail/Gmail.csproj" />
+  <Project Path="tests/Graph/Graph.csproj" />
+  <Project Path="tests/Sessions/Sessions.csproj" />
   <Project Path="tests/Folders/Folders.csproj" />
   <Project Path="tests/MailFolders/MailFolders.csproj" />
   <Project Path="tests/MailCache/MailCache.csproj" />

@@ -42,7 +42,8 @@ internal sealed class Program : Application
                 var path = check || demo ? Directory.CreateTempSubdirectory("bundle-mail-ui-").FullName :
                     Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
                         Environment.SpecialFolderOption.Create), "MultiMail");
-                var accounts = new Accounts(path, new LinuxVault());
+                var vault = new LinuxVault();
+                var accounts = new Accounts(path, vault, check || demo ? null : OAuth.CloudMail.Create(vault));
                 var window = new MainWindow(accounts, demo);
                 desktop.MainWindow = window;
                 desktop.Exit += (_, _) => { accounts.Dispose(); if (check || demo) Directory.Delete(path, true); };
