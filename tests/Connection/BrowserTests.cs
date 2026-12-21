@@ -122,7 +122,112 @@ internal static class BrowserTests
         }
         await CheckWorkspaceAsync(directory, browser, ct);
         await CheckBudgetAsync(directory, ct);
+        await CheckReadingAsync(directory, ct);
         File.Delete(path);
+    }
+
+    private sealed class BusyInbox : HttpMessageHandler
+    {
+        public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public HttpStatusCode BodyStatus = HttpStatusCode.OK;
+        private string expected = "first";
+        public int Headers, OpenedAfter = -1, Active, Overlap;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (Interlocked.Increment(ref Active) != 1) Interlocked.Increment(ref Overlap);
+            try
+            {
+                Check(request.Headers.Authorization?.Parameter == expected);
+                var uri = request.RequestUri!;
+                var id = uri.Segments.Last();
+                string json;
+                if (id == "messages")
+                    json = "{\"messages\":[" + string.Join(',', Enumerable.Range(1, 50).Select(i => "{\"id\":\"" + i + "\"}")) + "]}";
+                else if (uri.Query.Contains("format=metadata"))
+                {
+                    if (++Headers == 1)
+                    {
+                        Started.SetResult();
+                        await Resume.Task.WaitAsync(ct);
+                    }
+                    json = "{\"id\":\"" + id + "\",\"internalDate\":\"1700000000000\",\"payload\":{}}";
+                }
+                else
+                {
+                    OpenedAfter = Headers;
+                    if (BodyStatus == HttpStatusCode.Unauthorized && expected == "first")
+                    {
+                        expected = "second";
+                        return new HttpResponseMessage(BodyStatus);
+                    }
+                    if (BodyStatus == HttpStatusCode.TooManyRequests)
+                    {
+                        var limited = new HttpResponseMessage(BodyStatus);
+                        limited.Headers.RetryAfter = new(TimeSpan.FromSeconds(60));
+                        return limited;
+                    }
+                    json = """{"id":"1","payload":{"mimeType":"text/plain","body":{"data":"SGVsbG8","size":5}}}""";
+                }
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) };
+            }
+            finally { Interlocked.Decrement(ref Active); }
+        }
+    }
+
+    private static async Task CheckReadingAsync(string directory, CancellationToken ct)
+    {
+        var a = Account.Cloud("test@example.invalid", DesktopClient.Load(directory, Service.Google)!);
+        var letter = new Letter(a, 1, 0, DateTimeOffset.UnixEpoch, "Sender", "Subject", true, RemoteId: "1");
+        foreach (var scenario in new[] { "sync", "pagination", "cancel", "cancel-page", "limited", "rotate" })
+        {
+            var http = new BusyInbox();
+            if (scenario == "limited") http.BodyStatus = HttpStatusCode.TooManyRequests;
+            if (scenario == "rotate") http.BodyStatus = HttpStatusCode.Unauthorized;
+            var auth = new Mock { Reply = """{"token_type":"Bearer","access_token":"second","expires_in":3600}""" };
+            var budget = new NetworkBudget(new Clock());
+            var sessions = new Sessions();
+            sessions.Access[a.Id] = "first";
+            using var cloud = new CloudMail(new DesktopOAuth(auth, _ => throw new InvalidOperationException()),
+                sessions, new GoogleInbox(new GmailReader(http, 1)), new Reader(Service.Microsoft));
+            using var sync = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var page = cloud.InboxAsync(directory, budget, a, scenario == "pagination" ? "cursor" : null, sync.Token);
+            await http.Started.Task.WaitAsync(ct);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var open = cloud.ViewAsync(directory, budget, letter, stop.Token);
+            if (scenario == "cancel") stop.Cancel();
+            if (scenario == "cancel-page") sync.Cancel();
+            http.Resume.SetResult();
+            if (scenario == "limited")
+            {
+                try { await open; throw new InvalidOperationException(); }
+                catch (GmailReadException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests) { }
+                try { await page; throw new InvalidOperationException(); }
+                catch (OAuthException ex) when (ex.RetryAfter == TimeSpan.FromSeconds(60)) { }
+                Check(http.Headers == 1 && http.OpenedAfter == 1);
+            }
+            else
+            {
+                if (scenario == "cancel")
+                {
+                    try { await open; throw new InvalidOperationException(); }
+                    catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+                }
+                else Check((await open).Text.Trim() == "Hello");
+                if (scenario == "cancel-page")
+                {
+                    try { await page; throw new InvalidOperationException(); }
+                    catch (OperationCanceledException) when (sync.IsCancellationRequested) { }
+                    Check(http.Headers == 1);
+                }
+                else Check((await page).Letters.Length == 50 && http.Headers == 50);
+                Check(http.OpenedAfter == (scenario == "cancel" ? -1 : 1));
+            }
+            Check(auth.Requests.Count == (scenario == "rotate" ? 1 : 0));
+            Check(http.Overlap == 0 && http.Active == 0);
+        }
+        Console.WriteLine("PASS Gmail: queued read before next metadata GET, paging, cancellation, token rotation and shared Retry-After");
     }
 
     private sealed class Clock : TimeProvider

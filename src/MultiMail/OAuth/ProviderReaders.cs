@@ -12,6 +12,18 @@ internal sealed class GoogleInbox(GmailReader reader) : ICloudReader
     {
         if (account.Provider != Service.Google) throw new InvalidOperationException();
         var page = await reader.InboxAsync(access, 50, cursor, ct);
+        return ConvertPage(account, page);
+    }
+
+    public async Task<MailPage> ReadPageAsync(Account account, IGmailRequests requests, string? cursor, CancellationToken ct)
+    {
+        if (account.Provider != Service.Google) throw new InvalidOperationException();
+        var page = await reader.ReadPageAsync(requests, 50, cursor, ct);
+        return ConvertPage(account, page);
+    }
+
+    private static MailPage ConvertPage(Account account, MultiMail.Core.Gmail.CloudPage page)
+    {
         return new MailPage(1, page.Headers.Count, page.Headers.Select(h => new Letter(account, 1, 0,
             h.Date, h.Sender, h.Subject, h.Unread, RemoteId: h.Id)).ToArray(), page.NextCursor);
     }

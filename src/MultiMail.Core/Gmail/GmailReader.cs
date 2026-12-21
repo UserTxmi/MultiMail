@@ -36,6 +36,13 @@ public sealed class GmailReadException : HttpRequestException
         : base(message, null, status) => RetryAfter = retryAfter;
 }
 
+// A page can need many GETs. The caller owns the account's turn and authorization
+// for each one, including consuming the response and handling a rejected token.
+public interface IGmailRequests
+{
+    Task<T> RunAsync<T>(Func<string, Task<T>> request, CancellationToken ct);
+}
+
 public sealed class GmailReader : IDisposable
 {
     public const string RequiredScope = "https://www.googleapis.com/auth/gmail.readonly";
@@ -88,7 +95,15 @@ public sealed class GmailReader : IDisposable
             return value;
         }, ct);
 
-    public async Task<CloudPage> InboxAsync(string accessToken, int size, string? cursor, CancellationToken ct)
+    private sealed class FixedAccess(string token) : IGmailRequests
+    {
+        public Task<T> RunAsync<T>(Func<string, Task<T>> request, CancellationToken ct) => request(token);
+    }
+
+    public Task<CloudPage> InboxAsync(string accessToken, int size, string? cursor, CancellationToken ct) =>
+        ReadPageAsync(new FixedAccess(accessToken), size, cursor, ct);
+
+    public async Task<CloudPage> ReadPageAsync(IGmailRequests requests, int size, string? cursor, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (size is < 1 or > 50) throw new ArgumentOutOfRangeException(nameof(size));
@@ -97,7 +112,7 @@ public sealed class GmailReader : IDisposable
             "&fields=messages(id),nextPageToken,resultSizeEstimate" +
             (cursor is null ? "" : "&pageToken=" + Uri.EscapeDataString(cursor));
 
-        var (ids, next) = await GetAsync(route, accessToken, ListLimit, (root, _) => ReadPage(root, size), ct)
+        var (ids, next) = await GetAsync(route, requests, ListLimit, (root, _) => ReadPage(root, size), ct)
             .ConfigureAwait(false);
         var results = new CloudHeader?[ids.Length];
         await Parallel.ForEachAsync(Enumerable.Range(0, ids.Length), new ParallelOptions
@@ -110,7 +125,7 @@ public sealed class GmailReader : IDisposable
             {
                 results[index] = await GetAsync("messages/" + Uri.EscapeDataString(id) +
                     "?format=metadata&metadataHeaders=From&metadataHeaders=Subject&fields=id,internalDate,labelIds,payload(headers(name,value))",
-                    accessToken, MetadataLimit, (root, _) => ReadHeader(root, id), token).ConfigureAwait(false);
+                    requests, MetadataLimit, (root, _) => ReadHeader(root, id), token).ConfigureAwait(false);
             }
             catch (GmailReadException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
             {
@@ -237,6 +252,10 @@ public sealed class GmailReader : IDisposable
         }
         return new CloudHeader(id, date, sender ?? "", subject ?? "", unread);
     }
+
+    private Task<T> GetAsync<T>(string route, IGmailRequests requests, int limit,
+        Func<JsonElement, CancellationToken, T> project, CancellationToken ct) =>
+        requests.RunAsync(token => GetAsync(route, token, limit, project, ct), ct);
 
     private async Task<T> GetAsync<T>(string route, string token, int limit,
         Func<JsonElement, CancellationToken, T> project, CancellationToken ct)

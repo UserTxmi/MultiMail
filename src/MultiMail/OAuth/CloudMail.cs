@@ -74,34 +74,47 @@ internal sealed class CloudMail(DesktopOAuth oauth, ISessions sessions, ICloudRe
         return (account, page);
     }
 
-    private async Task<T> ReadAsync<T>(string directory, Account account, NetworkBudget budget,
-        Func<ICloudReader, string, Task<T>> read, CancellationToken ct)
+    private sealed class Requests(ISessions sessions, DesktopOAuth oauth, Account account, DesktopClient client, NetworkBudget budget)
+        : Core.Gmail.IGmailRequests
     {
-        var provider = account.Provider ?? throw new InvalidOperationException();
-        var client = Registration(directory, provider, account);
-        return await budget.RunAsync(account, async () =>
+        // Bound to one page or message, with at most one refresh after a 401.
+        private bool retried;
+
+        public Task<T> RunAsync<T>(Func<string, Task<T>> request, CancellationToken ct) =>
+            budget.RunAsync(account, () => AuthorizedAsync(request, ct), ct);
+
+        private async Task<T> AuthorizedAsync<T>(Func<string, Task<T>> request, CancellationToken ct)
         {
-            for (int attempt = 0; ; attempt++)
+            while (true)
             {
                 var token = await sessions.AccessAsync(account, (refresh, stop) => oauth.RefreshAsync(client, refresh, stop), ct);
-                try { return await read(Reader(provider), token); }
+                try { return await request(token); }
                 catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Unauthorized)
                 {
                     await sessions.InvalidateAsync(account, ct);
-                    if (attempt > 0) throw new OAuthException(OAuthError.Relink);
+                    if (RetryAfter(ex) > TimeSpan.Zero) throw;
+                    if (retried) throw new OAuthException(OAuthError.Relink);
+                    retried = true;
                 }
             }
-        }, ct);
+        }
     }
 
-    public Task<MailPage> InboxAsync(string directory, NetworkBudget budget, Account account, string? cursor, CancellationToken ct) =>
-        ReadAsync(directory, account, budget, (reader, token) => reader.InboxAsync(account, token, cursor, ct), ct);
+    public async Task<MailPage> InboxAsync(string directory, NetworkBudget budget, Account account, string? cursor, CancellationToken ct)
+    {
+        var provider = account.Provider ?? throw new InvalidOperationException();
+        var requests = new Requests(sessions, oauth, account, Registration(directory, provider, account), budget);
+        var reader = Reader(provider);
+        if (reader is GoogleInbox gmail) return await gmail.ReadPageAsync(account, requests, cursor, ct);
+        return await requests.RunAsync(token => reader.InboxAsync(account, token, cursor, ct), ct);
+    }
 
     public async Task<MessageView> ViewAsync(string directory, NetworkBudget budget, Letter letter, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(letter.RemoteId)) throw new InvalidDataException();
-        var result = await ReadAsync(directory, letter.Account, budget,
-            (reader, access) => reader.BodyAsync(access, letter.RemoteId, ct), ct);
+        var provider = letter.Account.Provider ?? throw new InvalidOperationException();
+        var requests = new Requests(sessions, oauth, letter.Account, Registration(directory, provider, letter.Account), budget);
+        var result = await requests.RunAsync(access => Reader(provider).BodyAsync(access, letter.RemoteId, ct), ct);
         var text = SafeContent.Preview(result.Text, result.Html);
         var empty = string.IsNullOrWhiteSpace(text);
         var reason = result.PreviewReason ?? (empty ? "El mensaje no contiene texto visible." : null);
